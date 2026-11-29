@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.1
 
 - Pairing no longer shows a code to compare: once the phone opens the link, `pair` and `renew` say to confirm there
   and sign in to ITMO. The phone shows the agent's name, version and platform and asks to approve only a QR on the
