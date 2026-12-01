@@ -223,7 +223,7 @@ func (a *Agent) pollFailed(ctx context.Context, err error, backoff *time.Duratio
 		a.Log.Warn("rate limited by backend")
 		return rateLimitPause, nil
 	case status == http.StatusForbidden && backend.CodeOf(err) == "permission_denied":
-		a.Log.Warn("agent access is off for this account; retrying hourly")
+		a.Log.Warn("agents are turned off on the server; retrying hourly")
 		return accessOffPause, nil
 	default:
 		*backoff = NextBackoff(*backoff)

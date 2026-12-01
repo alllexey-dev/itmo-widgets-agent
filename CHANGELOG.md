@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Agents are no longer a closed beta: the README says how to start instead of asking to be added to a list. Needs
+  Backend that opens agents to every user (alllexey-dev/itmo-widgets-backend#84); with an older Backend a user
+  without the beta grant still gets 403 and the agent retries hourly. The log line for that 403 now says agents are
+  turned off on the server.
+
 ## 0.2.1
 
 - Pairing no longer shows a code to compare: once the phone opens the link, `pair` and `renew` say to confirm there
