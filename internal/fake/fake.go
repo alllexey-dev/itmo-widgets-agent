@@ -1,4 +1,4 @@
-// Package fake has httptest stand-ins for Backend, ITMO.ID, My ITMO and ntfy. Tests only.
+// Package fake has httptest stand-ins for Backend, ITMO.ID, and My ITMO. Tests only.
 package fake
 
 import (
@@ -344,32 +344,6 @@ func (f *ITMO) Set(fn func(f *ITMO)) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	fn(f)
-}
-
-// Ntfy records notifications.
-type Ntfy struct {
-	Srv *httptest.Server
-
-	mu       sync.Mutex
-	Messages []string
-}
-
-func NewNtfy(t testing.TB) *Ntfy {
-	n := &Ntfy{}
-	n.Srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, _ := io.ReadAll(r.Body)
-		n.mu.Lock()
-		n.Messages = append(n.Messages, r.Header.Get("Title")+"|"+string(body))
-		n.mu.Unlock()
-	}))
-	t.Cleanup(n.Srv.Close)
-	return n
-}
-
-func (n *Ntfy) All() []string {
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	return append([]string(nil), n.Messages...)
 }
 
 // Lesson is a SportLessonDto as Backend sends it in a push payload.

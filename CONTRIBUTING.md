@@ -36,7 +36,7 @@ done
 docker build -t itmo-widgets-agent:dev .
 ```
 
-Tests never reach the network: Backend, ITMO.ID, My ITMO and ntfy are `httptest` fakes in `internal/fake`, and the
+Tests never reach the network: Backend, ITMO.ID and My ITMO are `httptest` fakes in `internal/fake`, and the
 clock is injected.
 
 ## Layout
@@ -52,7 +52,6 @@ clock is injected.
 | `internal/pair` | pairing (`CONNECT`, `RENEW`): HPKE key, commitment, QR and link, claim, bundle checks |
 | `internal/state` | `agent-token` (the `iwc_` connection token), `session.json` (own ITMO session with `sid` and its end), `state.json`; atomic writes, mode 0600 |
 | `internal/budget` | per-host request ceiling in the HTTP transport (60 per hour to ITMO) |
-| `internal/notify` | ntfy notifications |
 | `internal/config` | environment and `agent.env` |
 | `internal/tui` | the terminal screen: pairing and status, plain ANSI over `golang.org/x/term` |
 | `internal/redact` | masks token-like strings in every log line |
@@ -110,7 +109,8 @@ After a confirmed refusal and a fresh negative `/chosen` check, send only the ev
 `POST /api/client/sport/attempts/rejected` as `{"attempt":"sport-free:11:1","lessonId":9001}`.
 A successful empty acknowledgement can also mean the reservation is obsolete. Do not retry the sign-up
 or fall back to a lesson-wide cancel on 403 (including an older server), 404, timeout or lost acknowledgement.
-Only Backend can notify about a committed cancellation.
+Only Backend can notify about a committed cancellation. The agent no longer sends notifications
+to third parties. On an older server consume the cursor of a friendship event without storing its ID or payload.
 
 ## The ITMO client exception
 

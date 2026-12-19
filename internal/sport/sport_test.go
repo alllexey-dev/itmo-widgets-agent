@@ -15,7 +15,6 @@ import (
 	"github.com/alllexey-dev/itmo-widgets-agent/internal/budget"
 	"github.com/alllexey-dev/itmo-widgets-agent/internal/fake"
 	"github.com/alllexey-dev/itmo-widgets-agent/internal/itmo"
-	"github.com/alllexey-dev/itmo-widgets-agent/internal/notify"
 	"github.com/alllexey-dev/itmo-widgets-agent/internal/sport"
 	"github.com/alllexey-dev/itmo-widgets-agent/internal/state"
 )
@@ -50,19 +49,18 @@ func TestHandle(t *testing.T) {
 		lessons     []string
 		wantSignIns []int64
 		wantReports []string
-		wantNotes   int
 		wantSync    bool
 		wantErr     error
 	}{
 		{
-			name: "booked: satisfied, notified, synced", queue: "free",
+			name: "booked: satisfied, synced", queue: "free",
 			entries: "[" + fake.FreeEntry(9001, "NOTIFIED", false) + "]", lessons: []string{fake.Lesson(9001, start, end)},
-			wantSignIns: []int64{9001}, wantReports: []string{"free/9001/mark-satisfied"}, wantNotes: 1, wantSync: true,
+			wantSignIns: []int64{9001}, wantReports: []string{"free/9001/mark-satisfied"}, wantSync: true,
 		},
 		{
 			name: "auto queue matches realLessonId", queue: "auto",
 			entries: "[" + fake.AutoEntry(9001, "NOTIFIED") + "]", lessons: []string{fake.Lesson(9001, start, end)},
-			wantSignIns: []int64{9001}, wantReports: []string{"auto/9001/mark-satisfied"}, wantNotes: 1, wantSync: true,
+			wantSignIns: []int64{9001}, wantReports: []string{"auto/9001/mark-satisfied"}, wantSync: true,
 		},
 		{
 			name: "REJECTED reports only the exact attempt without another alert", queue: "free",
@@ -126,14 +124,12 @@ func TestHandle(t *testing.T) {
 			b.Entries[tt.queue] = tt.entries
 			f := fake.NewITMO(t)
 			f.Chosen, f.SignStatus, f.SignBody, f.MyStatus = tt.chosen, tt.signStatus, tt.signBody, tt.myStatus
-			n := fake.NewNtfy(t)
 			now := func() time.Time { return fake.Now }
 			client := &itmo.Client{HTTP: &http.Client{}, TokenURL: f.TokenURL(), BaseURL: f.Srv.URL, UserAgent: "t", Now: now}
 			client.SetSession(&state.Session{RefreshToken: "R0"})
 			e := &sport.Executor{
 				Backend: &backend.Client{BaseURL: b.Srv.URL, Token: fake.AgentToken, UserAgent: "t", HTTP: &http.Client{}},
 				ITMO:    client,
-				Notify:  &notify.Ntfy{URL: n.Srv.URL, HTTP: &http.Client{}},
 				Log:     slog.New(slog.NewTextHandler(io.Discard, nil)),
 				Now:     now,
 			}
@@ -148,11 +144,6 @@ func TestHandle(t *testing.T) {
 			}
 			if !slices.Equal(reports, tt.wantReports) {
 				t.Errorf("reports %v, want %v", reports, tt.wantReports)
-			}
-			if notes := n.All(); len(notes) != tt.wantNotes {
-				t.Errorf("notifications %q, want %d", notes, tt.wantNotes)
-			} else if len(notes) == 1 && !strings.Contains(notes[0], "Плавание, 07.10 10:00") {
-				t.Errorf("notification %q lacks the lesson", notes[0])
 			}
 			if (len(syncs) == 1 && slices.Contains(syncs[0], 9001)) != tt.wantSync {
 				t.Errorf("syncs %v, want sync %v", syncs, tt.wantSync)
@@ -219,7 +210,7 @@ func TestRefusalRecheck(t *testing.T) {
 		{"missing answer", 200, `{"error_code":0,"result":null}`, "", 3, 1, "RETRY_LATER", ""},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			b, f, n := fake.NewBackend(t), fake.NewITMO(t), fake.NewNtfy(t)
+			b, f := fake.NewBackend(t), fake.NewITMO(t)
 			b.Entries["free"] = "[" + fake.FreeEntry(9001, "NOTIFIED", false) + "]"
 			f.SignStatus, f.SignBody = tt.status, tt.body
 			now := func() time.Time { return fake.Now }
@@ -230,9 +221,9 @@ func TestRefusalRecheck(t *testing.T) {
 			var logs strings.Builder
 			e := &sport.Executor{
 				Backend: &backend.Client{BaseURL: b.Srv.URL, Token: fake.AgentToken, HTTP: &http.Client{}},
-				ITMO:    client, Notify: &notify.Ntfy{URL: n.Srv.URL, HTTP: &http.Client{}},
-				Record: func(a state.SportAttempt) { history = append(history, a.Outcome) },
-				Now:    now, Log: slog.New(slog.NewTextHandler(&logs, nil)),
+				ITMO:    client,
+				Record:  func(a state.SportAttempt) { history = append(history, a.Outcome) },
+				Now:     now, Log: slog.New(slog.NewTextHandler(&logs, nil)),
 			}
 			if err := e.Handle(t.Context(), event("free", fake.Lesson(9001, start, end))); err != nil {
 				t.Fatal(err)
@@ -253,8 +244,8 @@ func TestRefusalRecheck(t *testing.T) {
 			if tt.report == "mark-satisfied" {
 				wantSyncs = 1
 			}
-			if len(n.All()) != 0 || len(syncs) != wantSyncs || wantSyncs == 1 && !slices.Contains(syncs[0], 9001) {
-				t.Errorf("notes %d syncs %v", len(n.All()), syncs)
+			if len(syncs) != wantSyncs || wantSyncs == 1 && !slices.Contains(syncs[0], 9001) {
+				t.Errorf("syncs %v", syncs)
 			}
 			if strings.Contains(logs.String(), "нельзя записать") {
 				t.Fatal("server message logged")

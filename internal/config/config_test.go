@@ -19,7 +19,7 @@ func TestLoad(t *testing.T) {
 		{
 			name: "defaults",
 			check: func(t *testing.T, c Config) {
-				if c.BackendURL != DefaultBackendURL || !c.Features["sport"] || !c.Features["friends"] || c.NtfyURL != "" {
+				if c.BackendURL != DefaultBackendURL || !c.Features["sport"] || len(c.Features) != 1 {
 					t.Fatalf("unexpected defaults: %+v", c)
 				}
 				if c.UI != "auto" || c.LogLevel != slog.LevelInfo {
@@ -34,17 +34,17 @@ func TestLoad(t *testing.T) {
 			name: "file values, comments and quotes",
 			file: "# comment\n\nexport IW_FEATURES = sport\nIW_NOTIFY_NTFY_URL=\"https://ntfy.example/topic\"\nIW_AGENT_NAME='my nas'\n",
 			check: func(t *testing.T, c Config) {
-				if len(c.Features) != 1 || !c.Features["sport"] || c.NtfyURL != "https://ntfy.example/topic" || c.Name != "my nas" {
+				if len(c.Features) != 1 || !c.Features["sport"] || c.Name != "my nas" {
 					t.Fatalf("file not applied: %+v", c)
 				}
 			},
 		},
 		{
 			name: "environment wins over the file",
-			env:  map[string]string{"IW_FEATURES": "friends", "IW_BACKEND_URL": "https://dev.widgets.alllexey.dev/"},
-			file: "IW_FEATURES=sport\nIW_BACKEND_URL=https://other.example\n",
+			env:  map[string]string{"IW_FEATURES": "sport,friends", "IW_BACKEND_URL": "https://dev.widgets.alllexey.dev/"},
+			file: "IW_FEATURES=friends\nIW_BACKEND_URL=https://other.example\n",
 			check: func(t *testing.T, c Config) {
-				if !c.Features["friends"] || c.Features["sport"] || c.BackendURL != "https://dev.widgets.alllexey.dev" {
+				if c.Features["friends"] || !c.Features["sport"] || c.BackendURL != "https://dev.widgets.alllexey.dev" {
 					t.Fatalf("env did not win: %+v", c)
 				}
 			},
@@ -81,7 +81,15 @@ func TestLoad(t *testing.T) {
 		{name: "remote http is refused", env: map[string]string{"IW_BACKEND_URL": "http://widgets.alllexey.dev"}, wantErr: "https"},
 		{name: "unknown feature", env: map[string]string{"IW_FEATURES": "sport,marks"}, wantErr: "marks"},
 		{name: "bad file line", file: "IW_FEATURES\n", wantErr: "line 1"},
-		{name: "bad ntfy url", env: map[string]string{"IW_NOTIFY_NTFY_URL": "ntfy.sh/topic"}, wantErr: "NTFY"},
+		{
+			name: "ignore a retired URL and keep sport off for a friends-only installation",
+			env:  map[string]string{"IW_NOTIFY_NTFY_URL": "not a url", "IW_FEATURES": "friends"},
+			check: func(t *testing.T, c Config) {
+				if len(c.Features) != 0 {
+					t.Fatal("unexpected enabled features")
+				}
+			},
+		},
 		{name: "control characters in name", env: map[string]string{"IW_AGENT_NAME": "a\x07b"}, wantErr: "control"},
 	}
 	for _, tt := range tests {

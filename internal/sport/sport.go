@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"log/slog"
 	"regexp"
 	"slices"
@@ -15,7 +14,6 @@ import (
 
 	"github.com/alllexey-dev/itmo-widgets-agent/internal/backend"
 	"github.com/alllexey-dev/itmo-widgets-agent/internal/itmo"
-	"github.com/alllexey-dev/itmo-widgets-agent/internal/notify"
 	"github.com/alllexey-dev/itmo-widgets-agent/internal/state"
 )
 
@@ -25,13 +23,9 @@ var attemptKey = regexp.MustCompile(`^sport-(auto|free):([1-9][0-9]{0,17}):([1-9
 
 const attemptWindow = 15 * time.Minute
 
-// Moscow has had no DST since 2014; a fixed zone works in a scratch image without tzdata.
-var moscow = time.FixedZone("MSK", 3*60*60)
-
 type Executor struct {
 	Backend *backend.Client
 	ITMO    *itmo.Client
-	Notify  *notify.Ntfy
 	Log     *slog.Logger
 	Now     func() time.Time
 	// Record, when set, gets every booking decision for the status history.
@@ -124,8 +118,6 @@ func (e *Executor) Handle(ctx context.Context, ev backend.Event) error {
 		e.record(queue, l.ID, start, outcome.String())
 		switch outcome {
 		case itmo.SignedIn:
-			label := fmt.Sprintf("%s, %s", section, start.In(moscow).Format("02.01 15:04"))
-			e.notify(ctx, log, "Записал на физкультуру", label)
 			chosen = append(chosen, itmo.ChosenLesson{ID: l.ID, End: end})
 		case itmo.Rejected:
 			if !current() {
@@ -194,12 +186,6 @@ func reservation(entries []backend.Entry, queue string, entryID int64, attempt i
 func (e *Executor) record(queue string, id int64, start time.Time, outcome string) {
 	if e.Record != nil {
 		e.Record(state.SportAttempt{At: e.Now(), Queue: queue, LessonID: id, Start: start, Outcome: outcome})
-	}
-}
-
-func (e *Executor) notify(ctx context.Context, log *slog.Logger, title, body string) {
-	if err := e.Notify.Send(ctx, title, body); err != nil {
-		log.Warn("notification failed", "err", err)
 	}
 }
 
