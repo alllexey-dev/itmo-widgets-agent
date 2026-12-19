@@ -8,10 +8,12 @@ import (
 	"log/slog"
 	"net/http"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/alllexey-dev/itmo-widgets-agent/internal/backend"
+	"github.com/alllexey-dev/itmo-widgets-agent/internal/config"
 	"github.com/alllexey-dev/itmo-widgets-agent/internal/itmo"
 	"github.com/alllexey-dev/itmo-widgets-agent/internal/state"
 )
@@ -34,11 +36,12 @@ type Flow struct {
 	Name    string
 	Version string
 	// Scopes requested at CONNECT; nil keeps the defaults, an explicit empty list disables pairing.
-	Scopes []string
-	View   View
-	Log    *slog.Logger
-	Now    func() time.Time
-	Sleep  func(context.Context, time.Duration) error
+	Scopes   []string
+	DevWatch bool
+	View     View
+	Log      *slog.Logger
+	Now      func() time.Time
+	Sleep    func(context.Context, time.Duration) error
 }
 
 // A renewal replaces only the ITMO session, and cannot change Widgets permissions.
@@ -78,7 +81,7 @@ func (f *Flow) Pair(ctx context.Context, renew bool) error {
 	case tokenErr == nil:
 		return ErrPaired
 	default:
-		ch, err = f.Backend.CreatePairing(ctx, backend.ChallengeRequest{Kind: KindConnect, ClientID: backend.AgentClientID,
+		ch, err = f.connect(ctx, backend.ChallengeRequest{Kind: KindConnect, ClientID: backend.AgentClientID,
 			KeyCommitment: commitment, Name: f.Name, Version: f.Version, Platform: Platform(), Grants: grants})
 	}
 	if err != nil {
@@ -116,6 +119,31 @@ func (f *Flow) Pair(ctx context.Context, renew bool) error {
 		return err
 	}
 	return nil
+}
+
+// Only a new dev QR may offer watch grants. The server validates registration
+// before creating a challenge; no discovery or extra permissions on renewal.
+func (f *Flow) connect(ctx context.Context, req backend.ChallengeRequest) (backend.Challenge, error) {
+	if !f.DevWatch || f.Backend.BaseURL != config.DevBackendURL || f.Origin != config.DevBackendURL {
+		return f.Backend.CreatePairing(ctx, req)
+	}
+
+	client := *f.Backend
+	client.HTTP = &http.Client{Transport: f.Backend.HTTP.Transport, Timeout: f.Backend.HTTP.Timeout, CheckRedirect: itmo.NoRedirects}
+	extended := req
+	extended.Grants = slices.Concat(req.Grants, []backend.GrantRequest{
+		{ID: "widgets:watch:schedule"},
+		{ID: "widgets:watch:marks"},
+		{ID: "widgets:watch:qr"},
+	})
+	ch, err := client.CreatePairing(ctx, extended)
+	if backend.StatusOf(err) != http.StatusBadRequest || backend.CodeOf(err) != "invalid_request_data" || ctx.Err() != nil {
+		return ch, err
+	}
+	// The registry may not yet include all three grants. Retry once with exactly the
+	// original grant set, never after a lost response, denial or rate limit.
+	f.Log.Warn("watch grant request rejected; requesting the standard dev pairing instead")
+	return client.CreatePairing(ctx, req)
 }
 
 // Platform is the challenge's platform; the phone picks the browser label of the ITMO.ID sign-in by it.

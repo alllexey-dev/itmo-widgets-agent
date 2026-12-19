@@ -46,7 +46,8 @@ type Agent struct {
 	Now      func() time.Time
 	Sleep    func(context.Context, time.Duration) error
 
-	version string
+	version  string
+	devWatch bool
 	// handle processes one event; tests replace it.
 	handle      func(context.Context, backend.Event) error
 	st          state.State
@@ -70,6 +71,7 @@ func Build(cfg config.Config, build backend.BuildInfo, log *slog.Logger, now fun
 		Backend:  &backend.Client{BaseURL: cfg.BackendURL, UserAgent: ua, XClient: build.XClient(), HTTP: plain},
 		ITMO:     &itmo.Client{HTTP: itmoHTTP, TokenURL: itmo.DefaultTokenURL, BaseURL: itmo.DefaultBaseURL, UserAgent: ua, Now: now},
 		Features: cfg.Features,
+		devWatch: cfg.DevWatch,
 		Log:      log,
 		Now:      now,
 		Sleep:    sleep,
@@ -107,7 +109,7 @@ func (a *Agent) PairFlow(name, version string, view pair.View) *pair.Flow {
 	}
 	return &pair.Flow{
 		Backend: a.Backend, ITMO: a.ITMO, Files: a.Files, Origin: u.Scheme + "://" + u.Host,
-		Name: name, Version: version, Scopes: scopes, View: view, Log: a.Log, Now: a.Now, Sleep: a.Sleep,
+		Name: name, Version: version, Scopes: scopes, DevWatch: a.devWatch, View: view, Log: a.Log, Now: a.Now, Sleep: a.Sleep,
 	}
 }
 

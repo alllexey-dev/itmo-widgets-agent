@@ -53,7 +53,7 @@ clock is injected.
 | `internal/sport` | booking on `SPORT_*_SIGN_LESSONS_PAYLOAD` events |
 | `internal/pair` | pairing (`CONNECT`, `RENEW`): HPKE key, commitment, QR and link, claim, bundle checks |
 | `internal/state` | `agent-token` (the `iwc_` connection token), `session.json` (own ITMO session with `sid` and its end), `state.json`; atomic writes, mode 0600 |
-| `internal/budget` | per-host request ceiling in the HTTP transport (60 per hour to ITMO) |
+| `internal/budget` | independent per-host allowances for sport and change checks |
 | `internal/config` | environment and `agent.env` |
 | `internal/tui` | the terminal screen: pairing and status, plain ANSI over `golang.org/x/term` |
 | `internal/redact` | masks token-like strings in every log line |
@@ -143,6 +143,15 @@ MyItmoApi stays the reference: when a wire detail changes, change it there first
 ITMO call needs the owner's decision.
 
 ## Checking for changes
+
+For a new CONNECT only, `IW_DEV_WATCH=1` on exactly `https://dev.widgets.alllexey.dev`
+adds optional `widgets:watch:schedule`, `widgets:watch:marks` and `widgets:watch:qr` to
+the usual protocol-2 grants. There is no separate sheet grant. Backend's registry must
+allow all three. Only a 400 `invalid_request_data` at challenge creation permits one
+retry with the original grants; do not retry an uncertain create. A watch-aware phone
+must open with `?protocol=2&watch=1` and approve with `?watch=1`. The app chooses the
+grants. A successful QR alone proves no permission. A running agent uses the current
+grants from `GET /api/client/me`, not the flag.
 
 The additional read-only adapter `itmo.Reader` mirrors the personal schedule, record book
 specializations and records of each current programme from MyItmoApi, and its QR service.

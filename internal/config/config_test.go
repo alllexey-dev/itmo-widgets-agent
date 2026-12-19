@@ -79,6 +79,26 @@ func TestLoad(t *testing.T) {
 		{name: "bad ui", env: map[string]string{"IW_UI": "fancy"}, wantErr: "IW_UI"},
 		{name: "bad log level", env: map[string]string{"IW_LOG_LEVEL": "loud"}, wantErr: "IW_LOG_LEVEL"},
 		{name: "remote http is refused", env: map[string]string{"IW_BACKEND_URL": "http://widgets.alllexey.dev"}, wantErr: "https"},
+		{
+			name: "dev pairing flag from file",
+			file: "IW_BACKEND_URL=https://dev.widgets.alllexey.dev/\nIW_DEV_WATCH=1\n",
+			check: func(t *testing.T, c Config) {
+				if !c.DevWatch {
+					t.Fatal("dev watch grants were not requested")
+				}
+			},
+		},
+		{
+			name: "environment can turn off dev pairing",
+			file: "IW_BACKEND_URL=https://dev.widgets.alllexey.dev\nIW_DEV_WATCH=1\n",
+			env:  map[string]string{"IW_DEV_WATCH": "0"},
+			check: func(t *testing.T, c Config) {
+				if c.DevWatch {
+					t.Fatal("file overrode the environment")
+				}
+			},
+		},
+		{name: "invalid dev flag", env: map[string]string{"IW_BACKEND_URL": DevBackendURL, "IW_DEV_WATCH": "yes"}, wantErr: "IW_DEV_WATCH"},
 		{name: "unknown feature", env: map[string]string{"IW_FEATURES": "sport,marks"}, wantErr: "marks"},
 		{name: "bad file line", file: "IW_FEATURES\n", wantErr: "line 1"},
 		{

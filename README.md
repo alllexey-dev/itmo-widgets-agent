@@ -170,6 +170,7 @@ itmo-widgets-agent renew
 | `IW_STATE_DIR` | `/data` или папка настроек | где лежат файлы агента |
 | `IW_AGENT_TOKEN_FILE` | `$IW_STATE_DIR/agent-token` | токен подключения |
 | `IW_FEATURES` | `sport` | запись на физкультуру по очереди |
+| `IW_DEV_WATCH` | `0` | только для [нового подключения на dev](docs/usage.md#проверка-изменений): `1` предлагает выбрать дополнительные проверки |
 | `IW_AGENT_NAME` | имя машины | как агент называется в «Устройствах»; задаётся при `pair` |
 | `IW_UI` | `auto` | `tui` - экран, `plain` - логи, `auto` - экран, только если запущен в терминале |
 | `IW_LOG_LEVEL` | `info` | `debug`, `info`, `warn` или `error` |
