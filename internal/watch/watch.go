@@ -129,6 +129,10 @@ func New(now func() time.Time, sources Sources, signal Signal, previous State) *
 // SetEnabled replaces, not adds to, the permission set. Revocation cancels in-flight
 // work and forgets the baseline and queued hint. Re-enabling starts from scratch.
 func (w *Watcher) SetEnabled(kinds ...Kind) {
+	w.setEnabled(kinds, true)
+}
+
+func (w *Watcher) setEnabled(kinds []Kind, wake bool) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	changed := false
@@ -146,7 +150,7 @@ func (w *Watcher) SetEnabled(kinds ...Kind) {
 		}
 		s.enabled, s.next, s.retry = enabled, time.Time{}, time.Time{}
 	}
-	if changed {
+	if changed && wake {
 		select {
 		case w.wake <- struct{}{}:
 		default:
@@ -169,6 +173,13 @@ func (w *Watcher) Snapshot() State {
 // each attempt. A failed fetch leaves both the previous answer and any pending hint intact.
 // Callback errors can contain private payloads, so none is retained or logged here.
 func (w *Watcher) Run(ctx context.Context) error {
+	return w.RunGranted(ctx, nil)
+}
+
+// RunGranted rechecks access before each round of reads or retries, using
+// the same timer as the sources. A failed check permits no read or signal,
+// but does not erase the last good baseline. Empty grants are a revocation.
+func (w *Watcher) RunGranted(ctx context.Context, grants func(context.Context) ([]Kind, error)) error {
 	w.mu.Lock()
 	if w.running {
 		w.mu.Unlock()
@@ -194,12 +205,23 @@ func (w *Watcher) Run(ctx context.Context) error {
 		case <-timer.C:
 		case <-w.wake:
 		}
+		if grants != nil {
+			allowed, err := grants(ctx)
+			if err != nil {
+				timer.Reset(retryInterval)
+				continue
+			}
+			w.setEnabled(allowed, false)
+		}
 		for _, s := range w.sources {
 			w.poll(ctx, s)
 		}
 		w.flush(ctx)
 		if delay, ok := w.delay(); ok {
 			timer.Reset(delay)
+		} else if grants != nil {
+			// A grant can change on the phone without restarting this agent.
+			timer.Reset(w.jitter(pollInterval))
 		} else {
 			timer.Stop()
 		}

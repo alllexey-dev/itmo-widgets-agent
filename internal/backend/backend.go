@@ -92,9 +92,15 @@ type ClientMe struct {
 
 // Connection is the part of ConnectionInfo the agent shows.
 type Connection struct {
-	ID     string `json:"id"`
-	Name   string `json:"name"`
-	Scopes []struct {
+	Client     string      `json:"client"`
+	ApprovedAt time.Time   `json:"approvedAt"`
+	RevokedAt  *time.Time  `json:"revokedAt"`
+	ID         string      `json:"id"`
+	Name       string      `json:"name"`
+	ClientID   string      `json:"clientId"`
+	ItmoGrants []string    `json:"itmoGrants"`
+	Itmo       *SessionRef `json:"itmo"`
+	Scopes     []struct {
 		Scope struct {
 			ID    string `json:"id"`
 			Title string `json:"title"`
@@ -103,6 +109,15 @@ type Connection struct {
 	} `json:"scopes"`
 	ItmoStatus string `json:"itmoStatus"`
 }
+
+// SessionRef contains no credentials, but its id still does not belong in logs or status output.
+type SessionRef struct {
+	Sid       string    `json:"sid"`
+	ExpiresAt time.Time `json:"expiresAt"`
+}
+
+func (SessionRef) String() string   { return "SessionRef[redacted]" }
+func (SessionRef) GoString() string { return "SessionRef[redacted]" }
 
 func (c *Client) Me(ctx context.Context) (ClientMe, error) {
 	var out ClientMe

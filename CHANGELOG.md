@@ -6,9 +6,10 @@
   Backend that opens agents to every user (alllexey-dev/itmo-widgets-backend#84); with an older Backend a user
   without the beta grant still gets 403 and the agent retries hourly. The log line for that 403 now says agents are
   turned off on the server.
-
-- Prepare read-only checks for the academic schedule, My ITMO grades, pass and selected sheet cells.
-  This adds no grants and starts no polling. The phone remains responsible for confirming a change.
+- Check the academic schedule, My ITMO grades, pass and selected sheet cells only when Backend
+  confirms the corresponding grants. Do not give existing connections new rights. The phone remains
+  responsible for confirming a change. Keep the sport request budget separate.
+- Discard a late session refresh if a newer QR login was installed while it was in flight.
 
 ## 0.2.1
 

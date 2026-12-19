@@ -51,7 +51,7 @@ clock is injected.
 | `internal/sport` | booking on `SPORT_*_SIGN_LESSONS_PAYLOAD` events |
 | `internal/pair` | pairing (`CONNECT`, `RENEW`): HPKE key, commitment, QR and link, claim, bundle checks |
 | `internal/state` | `agent-token` (the `iwc_` connection token), `session.json` (own ITMO session with `sid` and its end), `state.json`; atomic writes, mode 0600 |
-| `internal/budget` | per-host request ceiling in the HTTP transport (60 per hour to ITMO) |
+| `internal/budget` | independent per-host allowances for sport and change checks |
 | `internal/watch` | change detection for schedule, marks, the pass and selected spreadsheet inputs |
 | `internal/sheetcsv` | bounded anonymous CSV reader, independent of the ITMO session |
 | `internal/notify` | ntfy notifications |
@@ -104,7 +104,7 @@ another agent runs with this directory and `run` exits. Closing the listener rem
 
 In the ITMO.Widgets ecosystem [MyItmoApi](https://github.com/alllexey123/MyItmoApi) is the only client for official
 ITMO endpoints. The agent is an approved exception, because MyItmoApi targets only the JVM and iOS. `internal/itmo`
-uses the following four calls in the current agent:
+uses the following calls for sport and session maintenance:
 
 - ITMO.ID token refresh (`refresh_token` grant, client `student-personal-cabinet`, plural `scopes`);
 - ITMO.ID logout of its own session (OIDC logout with its refresh token, client `student-personal-cabinet`), on
@@ -116,7 +116,7 @@ MyItmoApi stays the reference: when a wire detail changes, change it there first
 `error_code`/`code`, 401 handling, the sign-up outcome mapping of `SportSignResult`, `ItmoIdClient.logout`). A new
 ITMO call needs the owner's decision.
 
-## Watcher integration (not enabled)
+## Checking for changes
 
 The additional read-only adapter `itmo.Reader` mirrors the personal schedule, record book
 specializations and records of each current programme from MyItmoApi, and its QR service.
@@ -125,9 +125,9 @@ refresh token. It cannot follow redirects, refresh, set cookies or retry ITMO ca
 Cancel the old reads and replace the reader after session rotation. A complete observation
 has a 30 s time limit and a 4 MiB limit, including every programme in a marks check.
 
-The current agent still uses `budget.New` (60 requests per host in a rolling hour). A source receives a
-watch-marked context: pass it through every HTTP request. The default transport
-refuses those requests. For tests, `budget.NewWithWatch(base, 60, 60, time.Hour, now)` keeps two independent
+A source receives a watch-marked context. Pass it through every HTTP request including any
+refresh requested by the observer. The ordinary `budget.New` transport rejects watch requests.
+`budget.NewWithWatch(base, 60, 60, time.Hour, now)` keeps two independent
 allowances per host: 60 for sport and session maintenance, 60 for all watchers combined. Neither borrows
 from the other. With one programme and no retries, five-minute checks would use about 48 watcher requests
 per hour (schedule, programmes, subjects and pass). Additional programmes, jitter and retries can spend
@@ -155,17 +155,23 @@ It exports public tabs from docs.google.com with no credentials, checks every re
 
 `backend.Client.Signal` is a `watch.Signal`: one authenticated `POST /api/client/signals` containing only
 `kinds` (`schedule`, `marks`, `qr`, `sheets`). A success means accepted, not delivered. The watcher retries a failed
-batch after one minute, outside source calls. Before enabling reads, wire the current connection's
-`watch:*` grants and live My ITMO session into `SetEnabled`, cancel them on revocation, and serialize
-access to the shared session only during ITMO work. Never hold that lock over signal delivery or retries.
-No watcher grants, polling or new ITMO calls are enabled by this infrastructure.
+batch after one minute, outside source calls. `watch.Watcher.RunGranted` reads `GET /api/client/me`
+before a round, including after a restart. No current grant, no source read. `watch:marks`
+covers both My ITMO marks and the sheet inputs. BARS is not enabled. The old Backend and a sport-only
+connection supply no watch grants; the binary cannot add them to a user's connection.
+
+The event loop owns the session and saves the fingerprint snapshot to `state.json` with its cursor.
+Only the observer sees a short-lived access reader. An expired reader requests a refresh from the
+event loop once no pages of events are pending. A session change cancels in-flight reads. A network
+failure preserves the baseline but pauses checks. A revoked permission drops its baseline; a revoked
+connection or unpair discards the entire watch snapshot. A startup in a new session cannot reuse it.
 
 ## Rules
 
 - Never log tokens, refresh tokens, claim or pairing secrets, `sid`s, names or lesson titles.
   `TestLogsNeverContainTokens` guards it.
 - Log out only the agent's own ITMO session; never touch the phone's or any other.
-- No polling of My ITMO on a timer except the daily token keep-alive; act only on Backend events.
+- Apart from the daily keep-alive, poll only granted read-only watch sources. Booking always needs a Backend event.
 - Commit messages: one short line.
 
 ## Releases

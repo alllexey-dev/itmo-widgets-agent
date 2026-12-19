@@ -10,6 +10,42 @@ import (
 	"github.com/alllexey-dev/itmo-widgets-agent/internal/watch"
 )
 
+// WatchAccess gets the permissions of this connection, not all of the owner's
+// devices. Match the agent's own installed session before returning a source.
+// A network failure suspends checks; a denied or obsolete session clears them.
+func (c *Client) WatchAccess(ctx context.Context, isu int64, sid string, now time.Time) ([]watch.Kind, error) {
+	var me ClientMe
+	err := c.watchRequest(ctx, http.MethodGet, "/api/client/me", nil, &me)
+	if StatusOf(err) == http.StatusUnauthorized || StatusOf(err) == http.StatusForbidden {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	conn := me.Connection
+	if isu <= 0 || sid == "" || me.Isu != isu || conn.ID == "" || conn.Client != "agent" ||
+		conn.RevokedAt != nil || conn.ClientID != "itmo-widgets-agent" ||
+		conn.Itmo == nil || conn.Itmo.Sid != sid || !conn.Itmo.ExpiresAt.After(now) ||
+		conn.ItmoStatus != "ok" || !slices.Contains(conn.ItmoGrants, "itmo:refresh:student-personal-cabinet") {
+		return nil, nil
+	}
+	var kinds []watch.Kind
+	for _, scope := range conn.Scopes {
+		if !scope.Granted {
+			continue
+		}
+		switch scope.Scope.ID {
+		case "watch:schedule":
+			kinds = append(kinds, watch.Schedule)
+		case "watch:marks":
+			kinds = append(kinds, watch.Marks, watch.Sheets)
+		case "watch:qr":
+			kinds = append(kinds, watch.QR)
+		}
+	}
+	return kinds, nil
+}
+
 // Signal implements watch.Signal. The caller enables only granted sources; Backend
 // authorizes the whole batch against the current connection and registry. A success
 // means accepted, not delivered. The watcher owns retries, never the HTTP client.

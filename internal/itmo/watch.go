@@ -39,6 +39,11 @@ func (Reader) String() string       { return "Reader[redacted]" }
 func (Reader) GoString() string     { return "Reader[redacted]" }
 func (Reader) LogValue() slog.Value { return slog.StringValue("[redacted]") }
 
+// Ready also works on an absent snapshot while the event loop owns a refresh.
+func (r *Reader) Ready() bool {
+	return r != nil && r.now != nil && r.now().Before(r.until)
+}
+
 // WatchReader must be called by the session owner, never concurrently with
 // SetSession or Refresh. The owner checks grants, cancels reads on revocation
 // and replaces the snapshot after rotation. No watcher call can refresh a token.

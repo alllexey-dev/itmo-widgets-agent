@@ -21,6 +21,7 @@ import (
 	"github.com/alllexey-dev/itmo-widgets-agent/internal/itmo"
 	"github.com/alllexey-dev/itmo-widgets-agent/internal/notify"
 	"github.com/alllexey-dev/itmo-widgets-agent/internal/pair"
+	"github.com/alllexey-dev/itmo-widgets-agent/internal/sheetcsv"
 	"github.com/alllexey-dev/itmo-widgets-agent/internal/sport"
 	"github.com/alllexey-dev/itmo-widgets-agent/internal/state"
 )
@@ -56,6 +57,8 @@ type Agent struct {
 	st          state.State
 	loadedMtime int64
 	sessionOK   bool
+	watching    *sessionWatch
+	openCSV     csvReader
 	jitter      func(time.Duration) time.Duration
 }
 
@@ -64,7 +67,7 @@ func Build(cfg config.Config, build backend.BuildInfo, log *slog.Logger, now fun
 	ua := "itmo-widgets-agent/" + build.Version
 	plain := &http.Client{Transport: http.DefaultTransport}
 	itmoHTTP := &http.Client{
-		Transport:     budget.New(http.DefaultTransport, itmoPerHour, time.Hour, now),
+		Transport:     budget.NewWithWatch(http.DefaultTransport, itmoPerHour, itmoPerHour, time.Hour, now),
 		CheckRedirect: itmo.NoRedirects,
 	}
 	a := &Agent{
@@ -77,8 +80,18 @@ func Build(cfg config.Config, build backend.BuildInfo, log *slog.Logger, now fun
 		Now:      now,
 		Sleep:    sleep,
 		version:  build.Version,
+		openCSV:  sheetcsv.New(now).OpenCSV,
 	}
 	a.ITMO.Save = func(s state.Session) error {
+		// A separate renew process may have replaced the file during the
+		// HTTP round trip. Do not write a late refresh over its login.
+		if a.loadedMtime != 0 {
+			previous, m, ok, err := a.Files.Session()
+			if err != nil || !ok || m != a.loadedMtime || previous.Isu != s.Isu || previous.Sid != s.Sid {
+				a.discardSession()
+				return errors.New("session replaced while refreshing")
+			}
+		}
 		m, err := a.Files.SaveSession(s)
 		if err == nil {
 			a.loadedMtime = m
@@ -127,10 +140,21 @@ func (a *Agent) Run(ctx context.Context) error {
 	a.checkSession(ctx)
 	if err := a.Backend.ReportStatus(ctx, a.itmoState(), a.version); err != nil {
 		a.Log.Warn("status report failed", "err", err)
+	} else {
+		a.updateWatch(ctx, false)
 	}
+	defer func() {
+		if a.watching != nil {
+			a.stopWatch(true)
+			a.saveState()
+		}
+	}()
 	var backoff time.Duration
 	for ctx.Err() == nil {
 		a.checkSession(ctx)
+		if a.watching != nil {
+			a.updateWatch(ctx, false)
+		}
 		page, err := a.Backend.Events(ctx, a.st.Cursor, pollWait, a.itmoState())
 		if ctx.Err() != nil {
 			break
@@ -163,6 +187,7 @@ func (a *Agent) Run(ctx context.Context) error {
 			a.saveState()
 		}
 		a.st.Cursor = page.NextCursor
+		a.updateWatch(ctx, !page.HasMore)
 		a.saveState()
 		if !page.HasMore && a.Sleep(ctx, time.Second) != nil {
 			break
@@ -205,6 +230,9 @@ func (a *Agent) itmoState() string {
 
 // pollFailed decides the pause after a failed poll, or stops the agent on 401.
 func (a *Agent) pollFailed(ctx context.Context, err error, backoff *time.Duration) (time.Duration, error) {
+	if code := backend.StatusOf(err); code == http.StatusUnauthorized || code == http.StatusForbidden {
+		a.stopWatch(false)
+	}
 	a.st.LastError = err.Error()
 	a.saveState()
 	switch status := backend.StatusOf(err); {
@@ -255,8 +283,7 @@ func (a *Agent) checkSession(ctx context.Context) {
 		if a.sessionOK || a.loadedMtime != 0 {
 			a.Log.Info("no ITMO session file")
 		}
-		a.ITMO.SetSession(nil)
-		a.sessionOK, a.loadedMtime = false, 0
+		a.discardSession()
 		return
 	case a.st.SessionClosedMtime != 0 && mtime == a.st.SessionClosedMtime:
 		a.sessionOK = false
@@ -287,12 +314,24 @@ func (a *Agent) checkSession(ctx context.Context) {
 	}
 }
 
+// Forget only the in-memory login. The file may already belong to a newer QR.
+func (a *Agent) discardSession() {
+	a.stopWatch(false)
+	a.ITMO.SetSession(nil)
+	a.sessionOK, a.loadedMtime = false, 0
+}
+
 // closeSession: stop MyITMO calls, notify once, poll with itmo=closed until a new session file appears.
 func (a *Agent) closeSession(ctx context.Context) {
 	if !a.sessionOK {
 		return
 	}
-	mtime, _ := a.Files.SessionMtime()
+	mtime, exists := a.Files.SessionMtime()
+	if !exists || mtime != a.loadedMtime {
+		a.discardSession()
+		return
+	}
+	a.stopWatch(false)
 	a.st.SessionClosedMtime = max(mtime, 1)
 	a.saveState()
 	a.sessionOK = false
@@ -365,6 +404,9 @@ func (a *Agent) friendship(ctx context.Context, payload json.RawMessage) {
 }
 
 func (a *Agent) saveState() {
+	if a.watching != nil {
+		a.st.Watch = a.watching.snapshot()
+	}
 	if err := a.Files.SaveState(a.st); err != nil {
 		a.Log.Error("saving state.json failed", "err", err)
 	}
