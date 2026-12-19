@@ -20,6 +20,7 @@ const (
 	Schedule Kind = "schedule"
 	Marks    Kind = "marks"
 	QR       Kind = "qr"
+	Sheets   Kind = "sheets"
 
 	pollInterval  = 5 * time.Minute
 	retryInterval = time.Minute
@@ -35,8 +36,9 @@ type Sources struct {
 	// Schedule receives [start, end), both midnight in Moscow.
 	Schedule func(ctx context.Context, start, end time.Time) ([]Lesson, error)
 	// Marks returns every programme's rows for the current study year and half (1 or 2).
-	Marks func(ctx context.Context, yearStart, half int) ([]Mark, error)
-	QR    func(context.Context) (string, error)
+	Marks  func(ctx context.Context, yearStart, half int) ([]Mark, error)
+	QR     func(context.Context) (string, error)
+	Sheets *SheetSource
 }
 
 // Signal succeeds for the entire batch or returns an error to retry. It never receives
@@ -75,8 +77,18 @@ func New(now func() time.Time, sources Sources, signal Signal, previous State) *
 	add := func(kind Kind, size int, fetch func(context.Context, time.Time) (checkpoint, error)) {
 		w.sources = append(w.sources, &source{kind: kind, interval: pollInterval, fetch: fetch})
 		if c, ok := previous[kind]; ok && len(c.Hashes) == size {
-			c.Hashes = slices.Clone(c.Hashes)
-			w.state[kind] = c
+			if kind == Sheets {
+				if len(c.Cells) > maxSheetCells {
+					return
+				}
+				c.Pending = false
+				for _, cell := range c.Cells {
+					c.Pending = c.Pending || cell.Pending
+				}
+			} else {
+				c.Cells = nil
+			}
+			w.state[kind] = c.clone()
 		}
 	}
 	if sources.Schedule != nil {
@@ -107,6 +119,9 @@ func New(now func() time.Time, sources Sources, signal Signal, previous State) *
 			}
 			return passFingerprint(code), nil
 		})
+	}
+	if s := sources.Sheets; s != nil && s.Plans != nil && s.OpenCSV != nil {
+		add(Sheets, 0, s.fetcher())
 	}
 	return w
 }
@@ -145,8 +160,7 @@ func (w *Watcher) Snapshot() State {
 	defer w.mu.Unlock()
 	out := make(State, len(w.state))
 	for k, c := range w.state {
-		c.Hashes = slices.Clone(c.Hashes)
-		out[k] = c
+		out[k] = c.clone()
 	}
 	return out
 }
@@ -268,6 +282,12 @@ func (w *Watcher) flush(ctx context.Context) {
 		}
 		c := w.state[s.kind]
 		c.Pending = false
+		for key, cell := range c.Cells {
+			if cell.Pending {
+				cell.Pending = false
+				c.Cells[key] = cell
+			}
+		}
 		w.state[s.kind] = c
 		s.retry = time.Time{}
 	}

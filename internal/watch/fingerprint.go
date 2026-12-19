@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"maps"
 	"math"
 	"slices"
 	"strconv"
@@ -39,10 +40,17 @@ type Mark struct {
 type State map[Kind]checkpoint
 
 type checkpoint struct {
-	Start     int64    `json:"start,omitempty"`
-	Hashes    []digest `json:"hashes"`
-	EmptyHeld bool     `json:"emptyHeld,omitempty"`
-	Pending   bool     `json:"pending,omitempty"`
+	Start     int64                      `json:"start,omitempty"`
+	Hashes    []digest                   `json:"hashes,omitempty"`
+	Cells     map[digest]cellFingerprint `json:"cells,omitempty"`
+	EmptyHeld bool                       `json:"emptyHeld,omitempty"`
+	Pending   bool                       `json:"pending,omitempty"`
+}
+
+func (c checkpoint) clone() checkpoint {
+	c.Hashes = slices.Clone(c.Hashes)
+	c.Cells = maps.Clone(c.Cells)
+	return c
 }
 
 type digest [sha256.Size]byte
@@ -176,6 +184,9 @@ func passFingerprint(pass string) checkpoint {
 // Compare only the overlap of the two windows. For marks the window is one half-year,
 // for the pass a single permanent slot. A source's first successful answer is a baseline.
 func (old checkpoint) observe(next checkpoint) checkpoint {
+	if next.Cells != nil {
+		return old.observeCells(next)
+	}
 	changed, empty := false, true
 	for i, current := range next.Hashes {
 		if current != (digest{}) {

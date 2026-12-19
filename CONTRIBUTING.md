@@ -52,7 +52,8 @@ clock is injected.
 | `internal/pair` | pairing (`CONNECT`, `RENEW`): HPKE key, commitment, QR and link, claim, bundle checks |
 | `internal/state` | `agent-token` (the `iwc_` connection token), `session.json` (own ITMO session with `sid` and its end), `state.json`; atomic writes, mode 0600 |
 | `internal/budget` | per-host request ceiling in the HTTP transport (60 per hour to ITMO) |
-| `internal/watch` | change detection for schedule, marks and the pass; not started by the agent |
+| `internal/watch` | change detection for schedule, marks, the pass and selected spreadsheet inputs |
+| `internal/sheetcsv` | bounded anonymous CSV reader, independent of the ITMO session |
 | `internal/notify` | ntfy notifications |
 | `internal/config` | environment and `agent.env` |
 | `internal/tui` | the terminal screen: pairing and status, plain ANSI over `golang.org/x/term` |
@@ -103,7 +104,7 @@ another agent runs with this directory and `run` exits. Closing the listener rem
 
 In the ITMO.Widgets ecosystem [MyItmoApi](https://github.com/alllexey123/MyItmoApi) is the only client for official
 ITMO endpoints. The agent is an approved exception, because MyItmoApi targets only the JVM and iOS. `internal/itmo`
-implements exactly four calls and nothing else:
+uses the following four calls in the current agent:
 
 - ITMO.ID token refresh (`refresh_token` grant, client `student-personal-cabinet`, plural `scopes`);
 - ITMO.ID logout of its own session (OIDC logout with its refresh token, client `student-personal-cabinet`), on
@@ -117,8 +118,15 @@ ITMO call needs the owner's decision.
 
 ## Watcher integration (not enabled)
 
+The additional read-only adapter `itmo.Reader` mirrors the personal schedule, record book
+specializations and records of each current programme from MyItmoApi, and its QR service.
+Only the session owner calls `WatchReader()`, with a ready access token. The result holds no
+refresh token. It cannot follow redirects, refresh, set cookies or retry ITMO calls.
+Cancel the old reads and replace the reader after session rotation. A complete observation
+has a 30 s time limit and a 4 MiB limit, including every programme in a marks check.
+
 The current agent still uses `budget.New` (60 requests per host in a rolling hour). A source receives a
-watch-marked context: pass it through every HTTP request including session refresh. The default transport
+watch-marked context: pass it through every HTTP request. The default transport
 refuses those requests. For tests, `budget.NewWithWatch(base, 60, 60, time.Hour, now)` keeps two independent
 allowances per host: 60 for sport and session maintenance, 60 for all watchers combined. Neither borrows
 from the other. With one programme and no retries, five-minute checks would use about 48 watcher requests
@@ -133,8 +141,20 @@ until it has rows. Explicit null scores and grades are valid. `Pass` preserves t
 Return projection errors to the watcher, never an empty success: it keeps the previous baseline and any
 pending signal. Never log replies, marks, lessons or the pass.
 
+`backend.Client.WatchSheets` reads `GET /api/client/sheets` on each poll, using the current grant,
+not a per-agent copy or an event cursor. The plan holds only sheet IDs and the inputs to the chosen
+total. Use the ISU of the local session to resolve a unique row. Never accept names, row numbers or
+an arbitrary URL. A header may move, but its normalized path must match uniquely. Dropping a selected
+input withdraws its pending hint, and a new one starts with a baseline. No spreadsheet, row, header,
+formula or value belongs in the state file.
+
+Share one `sheetcsv.New(now)` across all polls and pass its `OpenCSV` to `watch.SheetSource`.
+It exports public tabs from docs.google.com with no credentials, checks every redirect and budgets
+60 GETs per hour including redirects. Each poll rotates through up to four tabs. Each tab has a
+10 s deadline and 5 MiB limit. Leave non-CSV sheets and incomplete results to the phone.
+
 `backend.Client.Signal` is a `watch.Signal`: one authenticated `POST /api/client/signals` containing only
-`kinds` (`schedule`, `marks`, `qr`). A success means accepted, not delivered. The watcher retries a failed
+`kinds` (`schedule`, `marks`, `qr`, `sheets`). A success means accepted, not delivered. The watcher retries a failed
 batch after one minute, outside source calls. Before enabling reads, wire the current connection's
 `watch:*` grants and live My ITMO session into `SetEnabled`, cancel them on revocation, and serialize
 access to the shared session only during ITMO work. Never hold that lock over signal delivery or retries.

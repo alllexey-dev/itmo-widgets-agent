@@ -25,7 +25,7 @@ func TestSignalSendsOnlyKindsWithTheConnection(t *testing.T) {
 			t.Error("missing signal headers")
 		}
 		raw, err := io.ReadAll(r.Body)
-		if err != nil || string(raw) != `{"kinds":["qr","schedule","marks"]}` {
+		if err != nil || string(raw) != `{"kinds":["qr","schedule","marks","sheets"]}` {
 			t.Error("unexpected signal body")
 		}
 		io.WriteString(w, `{"success":true,"data":{}}`)
@@ -33,7 +33,7 @@ func TestSignalSendsOnlyKindsWithTheConnection(t *testing.T) {
 	defer srv.Close()
 	c := &Client{BaseURL: srv.URL, HTTP: srv.Client(), UserAgent: "test-agent", XClient: "kind=agent"}
 	var send watch.Signal = c.WithToken("iwc_synthetic").Signal
-	if err := send(t.Context(), []watch.Kind{watch.QR, watch.Schedule, watch.QR, watch.Marks, watch.Schedule}); err != nil {
+	if err := send(t.Context(), []watch.Kind{watch.QR, watch.Schedule, watch.QR, watch.Marks, watch.Sheets}); err != nil {
 		t.Fatal(err)
 	}
 	if requests.Load() != 1 {
@@ -51,7 +51,7 @@ func TestSignalRejectsInvalidBatchesBeforeHTTP(t *testing.T) {
 	}
 	c = c.WithToken("iwc_synthetic")
 	for _, kinds := range [][]watch.Kind{
-		nil, {}, {""}, {"Schedule"}, {"sheets"}, {"bars"}, {watch.Marks, "private-value"},
+		nil, {}, {""}, {"Schedule"}, {"sheet"}, {"bars"}, {watch.Marks, "private-value"},
 		{watch.QR, watch.QR, watch.QR, watch.QR, watch.QR, watch.QR},
 	} {
 		if err := c.Signal(t.Context(), kinds); err == nil || strings.Contains(err.Error(), "private-value") {

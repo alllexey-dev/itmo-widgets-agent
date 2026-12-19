@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"slices"
+	"time"
 
 	"github.com/alllexey-dev/itmo-widgets-agent/internal/watch"
 )
@@ -16,9 +17,6 @@ func (c *Client) Signal(ctx context.Context, kinds []watch.Kind) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if c.Token == "" {
-		return errors.New("check signal needs a connection")
-	}
 	// The wire limit applies before deduplication. Never marshal an arbitrary
 	// string as a kind: even a mixed batch must fail before the first request.
 	if len(kinds) == 0 || len(kinds) > 5 {
@@ -29,7 +27,7 @@ func (c *Client) Signal(ctx context.Context, kinds []watch.Kind) error {
 	}
 	for _, k := range kinds {
 		switch k {
-		case watch.Schedule, watch.Marks, watch.QR:
+		case watch.Schedule, watch.Marks, watch.QR, watch.Sheets:
 			if !slices.Contains(body.Kinds, k) {
 				body.Kinds = append(body.Kinds, k)
 			}
@@ -37,7 +35,24 @@ func (c *Client) Signal(ctx context.Context, kinds []watch.Kind) error {
 			return errors.New("unsupported check signal")
 		}
 	}
-	err := c.do(ctx, http.MethodPost, "/api/client/signals", 0, body, nil)
+	return c.watchRequest(ctx, http.MethodPost, "/api/client/signals", body, nil)
+}
+
+// Watch requests never follow a redirect or carry cookies. In particular a
+// login page cannot be mistaken for a successful deletion of all settings.
+func (c *Client) watchRequest(ctx context.Context, method, path string, in, out any) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if c.Token == "" || c.HTTP == nil {
+		return errors.New("watch request needs a connection")
+	}
+	client := *c
+	client.HTTP = &http.Client{
+		Transport: c.HTTP.Transport, Timeout: c.HTTP.Timeout,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	err := client.doBounded(ctx, method, path, 15*time.Second, in, out, 2<<20)
 	if err == nil {
 		return nil
 	}
@@ -55,5 +70,5 @@ func (c *Client) Signal(ctx context.Context, kinds []watch.Kind) error {
 		}
 		return &APIError{Status: status, Code: code}
 	}
-	return errors.New("check signal failed")
+	return errors.New("watch request failed")
 }

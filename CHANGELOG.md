@@ -7,6 +7,9 @@
   without the beta grant still gets 403 and the agent retries hourly. The log line for that 403 now says agents are
   turned off on the server.
 
+- Prepare read-only checks for the academic schedule, My ITMO grades, pass and selected sheet cells.
+  This adds no grants and starts no polling. The phone remains responsible for confirming a change.
+
 ## 0.2.1
 
 - Pairing no longer shows a code to compare: once the phone opens the link, `pair` and `renew` say to confirm there
