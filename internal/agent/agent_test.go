@@ -407,6 +407,9 @@ func TestStatusAsksTheServer(t *testing.T) {
 	if want := "Подключение: агент «nas», ISU 100001, доступ: Запись на физкультуру\n"; !strings.Contains(out.String(), want) {
 		t.Fatalf("status lacks %q:\n%s", want, out.String())
 	}
+	if !strings.Contains(out.String(), "Доступ ИТМО: My ITMO") || strings.Contains(out.String(), "sid-new") {
+		t.Fatal("status must name the access without printing a session id")
+	}
 	h.b.Srv.Close()
 	out.Reset()
 	Status(h.a.Files, nil, h.a.Server(h.ctx), fake.Now, &out)

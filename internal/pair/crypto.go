@@ -15,6 +15,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/alllexey-dev/itmo-widgets-agent/internal/backend"
 )
 
 const (
@@ -86,18 +88,33 @@ func ParseUUID(s string) ([16]byte, error) {
 	return out, err
 }
 
-// Bundle is the plaintext the phone seals: the agent's own ITMO.ID session. It is secret: String never prints it.
+// Bundle keeps only the requested item. No unrecognised credentials escape the decoder.
 type Bundle struct {
+	Isu  int64
+	Itmo struct {
+		Sid              string
+		ExpiresAt        time.Time
+		RefreshToken     string
+		RefreshExpiresAt time.Time
+	}
+}
+
+// The v2 payload uses the same QR, commitment, HPKE suite and info as protocol 1.
+type wireBundle struct {
 	V           int       `json:"v"`
 	ChallengeID string    `json:"challengeId"`
 	Kind        string    `json:"kind"`
+	ClientID    string    `json:"clientId"`
 	Isu         int64     `json:"isu"`
 	IssuedAt    time.Time `json:"issuedAt"`
 	Itmo        struct {
-		Sid              string    `json:"sid"`
-		ExpiresAt        time.Time `json:"expiresAt"`
-		RefreshToken     string    `json:"refreshToken"`
-		RefreshExpiresAt time.Time `json:"refreshExpiresAt"`
+		Sid       string    `json:"sid"`
+		ExpiresAt time.Time `json:"expiresAt"`
+		Items     []struct {
+			Grant     string    `json:"grant"`
+			Value     string    `json:"value"`
+			ExpiresAt time.Time `json:"expiresAt"`
+		} `json:"items"`
 	} `json:"itmo"`
 }
 
@@ -121,12 +138,27 @@ func (t *Target) Open(sealed, challengeID, kind string, now time.Time) (Bundle, 
 	if err != nil {
 		return b, ErrBundle
 	}
-	if json.Unmarshal(plain, &b) != nil || b.V != 1 || !strings.EqualFold(b.ChallengeID, challengeID) ||
-		b.Kind != kind || b.Itmo.RefreshToken == "" || b.Itmo.Sid == "" || b.Isu <= 0 {
+	var wire wireBundle
+	if json.Unmarshal(plain, &wire) != nil || wire.V != 2 || wire.ClientID != backend.AgentClientID ||
+		!strings.EqualFold(wire.ChallengeID, challengeID) || wire.Kind != kind || wire.Isu <= 0 ||
+		strings.TrimSpace(wire.Itmo.Sid) == "" || !wire.Itmo.ExpiresAt.After(now) {
 		return Bundle{}, ErrBundle
 	}
-	if age := now.Sub(b.IssuedAt); age > maxBundleAge || age < -maxBundleAge {
+	if age := now.Sub(wire.IssuedAt); age > maxBundleAge || age < -maxBundleAge {
 		return Bundle{}, fmt.Errorf("%w: issued too long ago", ErrBundle)
+	}
+	b.Isu, b.Itmo.Sid, b.Itmo.ExpiresAt = wire.Isu, wire.Itmo.Sid, wire.Itmo.ExpiresAt
+	for _, item := range wire.Itmo.Items {
+		if item.Grant != backend.RefreshGrantID {
+			continue
+		}
+		if b.Itmo.RefreshToken != "" || strings.TrimSpace(item.Value) == "" || !item.ExpiresAt.After(now) {
+			return Bundle{}, ErrBundle
+		}
+		b.Itmo.RefreshToken, b.Itmo.RefreshExpiresAt = item.Value, item.ExpiresAt
+	}
+	if b.Itmo.RefreshToken == "" {
+		return Bundle{}, ErrBundle
 	}
 	return b, nil
 }

@@ -41,6 +41,20 @@ type Flow struct {
 	Sleep  func(context.Context, time.Duration) error
 }
 
+// A renewal replaces only the ITMO session, and cannot change Widgets permissions.
+func requestedGrants(scopes []string, renew bool) []backend.GrantRequest {
+	var grants []backend.GrantRequest
+	if !renew {
+		if len(scopes) == 0 {
+			scopes = []string{"sport"}
+		}
+		for _, scope := range scopes {
+			grants = append(grants, backend.GrantRequest{ID: "widgets:" + scope})
+		}
+	}
+	return append(grants, backend.GrantRequest{ID: backend.RefreshGrantID, Required: true})
+}
+
 // Pair connects this agent (CONNECT) or, with renew, gets a new ITMO session for its connection (RENEW).
 func (f *Flow) Pair(ctx context.Context, renew bool) error {
 	if !renew && f.Scopes != nil && len(f.Scopes) == 0 {
@@ -51,6 +65,7 @@ func (f *Flow) Pair(ctx context.Context, renew bool) error {
 		return err
 	}
 	commitment := Commitment(t.PK, t.Secret)
+	grants := requestedGrants(f.Scopes, renew)
 	token, tokenErr := f.Files.Token()
 	kind := KindConnect
 	var ch backend.Challenge
@@ -59,12 +74,12 @@ func (f *Flow) Pair(ctx context.Context, renew bool) error {
 		return fmt.Errorf("агент не подключён, сначала выполните pair: %w", tokenErr)
 	case renew:
 		kind = KindRenew
-		ch, err = f.Backend.WithToken(token).RenewPairing(ctx, commitment)
+		ch, err = f.Backend.WithToken(token).RenewPairing(ctx, commitment, grants)
 	case tokenErr == nil:
 		return ErrPaired
 	default:
-		ch, err = f.Backend.CreatePairing(ctx, backend.ChallengeRequest{Kind: KindConnect, Client: "agent",
-			KeyCommitment: commitment, Name: f.Name, Version: f.Version, Platform: Platform(), Scopes: f.Scopes})
+		ch, err = f.Backend.CreatePairing(ctx, backend.ChallengeRequest{Kind: KindConnect, ClientID: backend.AgentClientID,
+			KeyCommitment: commitment, Name: f.Name, Version: f.Version, Platform: Platform(), Grants: grants})
 	}
 	if err != nil {
 		return fmt.Errorf("сервер не создал подключение: %w", err)
@@ -96,7 +111,7 @@ func (f *Flow) Pair(ctx context.Context, renew bool) error {
 	c.Save = nil
 	c.SetSession(&state.Session{Isu: bundle.Isu, Sid: bundle.Itmo.Sid, ExpiresAt: bundle.Itmo.ExpiresAt,
 		RefreshToken: bundle.Itmo.RefreshToken, RefreshExpiresAt: bundle.Itmo.RefreshExpiresAt})
-	if err := f.finish(ctx, token, newToken != "", &c); err != nil {
+	if err := f.finish(ctx, token, claim.Connection.ID, newToken != "", &c); err != nil {
 		f.abandon(ctx, newToken, c.Session().RefreshToken)
 		return err
 	}
@@ -142,13 +157,19 @@ func (f *Flow) wait(ctx context.Context, ch backend.Challenge) (backend.Claim, e
 
 // finish checks the token and the account, refreshes the new session once and only then writes anything. A renewal
 // ends the replaced session too, in case the phone could not.
-func (f *Flow) finish(ctx context.Context, token string, saveToken bool, c *itmo.Client) error {
+func (f *Flow) finish(ctx context.Context, token, claimedID string, saveToken bool, c *itmo.Client) error {
 	me, err := f.Backend.WithToken(token).Me(ctx)
 	if err != nil {
 		return fmt.Errorf("сервер не принял токен подключения: %w", err)
 	}
 	if c.Session().Isu != me.Isu {
 		return ErrOtherAccount
+	}
+	conn := me.Connection
+	if claimedID == "" || conn.ID != claimedID || conn.ClientID != backend.AgentClientID ||
+		conn.Itmo == nil || conn.Itmo.Sid != c.Session().Sid || !conn.Itmo.ExpiresAt.After(f.Now()) ||
+		len(conn.ItmoGrants) != 1 || conn.ItmoGrants[0] != backend.RefreshGrantID {
+		return ErrBundle
 	}
 	if err := c.Refresh(ctx); err != nil {
 		if errors.Is(err, itmo.ErrSessionClosed) {

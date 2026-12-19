@@ -57,7 +57,16 @@ type sealArgs struct {
 	isu         int64
 	issuedAt    time.Time
 	version     int
+	clientID    string
+	items       []map[string]any
+	sessionEnd  string
 	corruptLast bool
+}
+
+const refreshID = "itmo:refresh:student-personal-cabinet"
+
+func testItem() map[string]any {
+	return map[string]any{"grant": refreshID, "value": "SECRET-R0", "expiresAt": "2026-11-06T06:00:00Z"}
 }
 
 func seal(t testing.TB, a sealArgs) string {
@@ -65,10 +74,21 @@ func seal(t testing.TB, a sealArgs) string {
 	info = append(info, uuidBytes(t, a.infoID)...)
 	info = append(info, []byte(a.infoKind+"\x00")...)
 	info = append(info, a.s...)
+	if a.items == nil {
+		a.items = []map[string]any{testItem()}
+	}
+	if a.sessionEnd == "" {
+		a.sessionEnd = "2027-01-05T06:00:00Z"
+	}
+	session := map[string]any{"sid": "sid-new", "expiresAt": a.sessionEnd, "items": a.items}
+	if a.version == 1 {
+		delete(session, "items")
+		session["refreshToken"] = "SECRET-R0"
+		session["refreshExpiresAt"] = "2026-11-06T06:00:00Z"
+	}
 	plain, _ := json.Marshal(map[string]any{
 		"v": a.version, "challengeId": a.bundleID, "kind": a.bundleKind, "isu": a.isu, "issuedAt": a.issuedAt.Format(time.RFC3339),
-		"itmo": map[string]any{"sid": "sid-new", "expiresAt": "2027-01-05T06:00:00Z", "refreshToken": "SECRET-R0",
-			"refreshExpiresAt": "2026-11-06T06:00:00Z"},
+		"clientId": a.clientID, "itmo": session,
 	})
 	pub, err := hpke.DHKEM(ecdh.X25519()).NewPublicKey(a.pk)
 	if err != nil {
@@ -113,7 +133,28 @@ func TestOpen(t *testing.T) {
 		{name: "sealed for another kind", mutate: func(a *sealArgs) { a.infoKind, a.bundleKind = pair.KindRenew, pair.KindRenew }, wantErr: true},
 		{name: "plaintext names another kind", mutate: func(a *sealArgs) { a.bundleKind = pair.KindRenew }, wantErr: true},
 		{name: "issued 16 minutes ago", mutate: func(a *sealArgs) { a.issuedAt = fake.Now.Add(-16 * time.Minute) }, wantErr: true},
-		{name: "unknown version", mutate: func(a *sealArgs) { a.version = 2 }, wantErr: true},
+		{name: "legacy version", mutate: func(a *sealArgs) { a.version = 1 }, wantErr: true},
+		{name: "unknown version", mutate: func(a *sealArgs) { a.version = 3 }, wantErr: true},
+		{name: "another client", mutate: func(a *sealArgs) { a.clientID = "itmo-mcp" }, wantErr: true},
+		{name: "no client", mutate: func(a *sealArgs) { a.clientID = "" }, wantErr: true},
+		{name: "no grant", mutate: func(a *sealArgs) { a.items = []map[string]any{} }, wantErr: true},
+		{name: "repeated refresh", mutate: func(a *sealArgs) { a.items = []map[string]any{testItem(), testItem()} }, wantErr: true},
+		{name: "empty refresh", mutate: func(a *sealArgs) {
+			a.items = []map[string]any{testItem()}
+			a.items[0]["value"] = "  "
+		}, wantErr: true},
+		{name: "refresh for another app", mutate: func(a *sealArgs) {
+			a.items = []map[string]any{testItem()}
+			a.items[0]["grant"] = refreshID + "-dev"
+		}, wantErr: true},
+		{name: "expired refresh", mutate: func(a *sealArgs) {
+			a.items = []map[string]any{testItem()}
+			a.items[0]["expiresAt"] = fake.Now.Format(time.RFC3339)
+		}, wantErr: true},
+		{name: "expired session", mutate: func(a *sealArgs) { a.sessionEnd = fake.Now.Format(time.RFC3339) }, wantErr: true},
+		{name: "unknown item ignored", mutate: func(a *sealArgs) {
+			a.items = []map[string]any{{"grant": "future", "value": "SECRET-unused"}, testItem()}
+		}},
 		{name: "tampered ciphertext", mutate: func(a *sealArgs) { a.corruptLast = true }, wantErr: true},
 	}
 	for _, tt := range tests {
@@ -123,7 +164,8 @@ func TestOpen(t *testing.T) {
 				t.Fatal(err)
 			}
 			a := sealArgs{pk: target.PK, s: target.Secret, infoID: fake.ChallengeID, infoKind: pair.KindConnect,
-				bundleID: fake.ChallengeID, bundleKind: pair.KindConnect, isu: 100001, issuedAt: fake.Now.Add(-time.Minute), version: 1}
+				bundleID: fake.ChallengeID, bundleKind: pair.KindConnect, isu: 100001, issuedAt: fake.Now.Add(-time.Minute),
+				version: 2, clientID: "itmo-widgets-agent"}
 			tt.mutate(&a)
 			b, err := target.Open(seal(t, a), fake.ChallengeID, pair.KindConnect, fake.Now)
 			if tt.wantErr {
@@ -219,7 +261,7 @@ func (w *world) phone(t *testing.T, kind string, isu int64, expired bool) {
 			t.Error("a verification code shown")
 		}
 		sealed := seal(t, sealArgs{pk: pk, s: s, infoID: fake.ChallengeID, infoKind: kind, bundleID: fake.ChallengeID,
-			bundleKind: kind, isu: isu, issuedAt: fake.Now, version: 1})
+			bundleKind: kind, isu: isu, issuedAt: fake.Now, version: 2, clientID: "itmo-widgets-agent"})
 		token := `null`
 		if kind == pair.KindConnect {
 			token = `"` + fake.AgentToken + `"`
@@ -301,10 +343,12 @@ func TestPair(t *testing.T) {
 					!s.ExpiresAt.Equal(time.Date(2027, 1, 5, 6, 0, 0, 0, time.UTC)) {
 					t.Fatal("the new session was not refreshed before saving")
 				}
-				want := map[string]any{"kind": "CONNECT", "client": "agent", "keyCommitment": w.b.Created[0]["keyCommitment"],
-					"name": "nas", "version": "test", "platform": pair.Platform(), "scopes": []any{"sport", "friends:read"}}
+				refresh := map[string]any{"id": refreshID, "required": true}
+				want := map[string]any{"kind": "CONNECT", "clientId": "itmo-widgets-agent", "keyCommitment": w.b.Created[0]["keyCommitment"],
+					"name": "nas", "version": "test", "platform": pair.Platform(),
+					"grants": []any{map[string]any{"id": "widgets:sport"}, map[string]any{"id": "widgets:friends:read"}, refresh}}
 				if tt.renew {
-					want = map[string]any{"keyCommitment": w.b.Created[0]["keyCommitment"]}
+					want = map[string]any{"keyCommitment": w.b.Created[0]["keyCommitment"], "grants": []any{refresh}}
 				}
 				if !reflect.DeepEqual(w.b.Created[0], want) {
 					t.Fatalf("created %v, want %v", w.b.Created[0], want)
@@ -316,6 +360,35 @@ func TestPair(t *testing.T) {
 			}
 			if strings.Contains(w.logs.String(), "SECRET") || strings.Contains(w.logs.String(), fake.AgentToken) {
 				t.Fatalf("logs leak a token: %s", w.logs.String())
+			}
+		})
+	}
+}
+
+func TestClaimMatchesTheCurrentAgentBeforeUsingTheSession(t *testing.T) {
+	const valid = `{"isu":100001,"connection":{"id":"c1","clientId":"itmo-widgets-agent",` +
+		`"itmo":{"sid":"sid-new","expiresAt":"2027-01-05T06:00:00Z"},"itmoGrants":["itmo:refresh:student-personal-cabinet"]}}`
+	for _, tt := range []struct{ name, field, replacement string }{
+		{"different connection", "c1", "c2"},
+		{"wrong client", "itmo-widgets-agent", "itmo-mcp"},
+		{"session replaced", "sid-new", "other-session"},
+		{"session ended", "2027-01-05", "2026-01-05"},
+		{"not granted", refreshID, "other"},
+		{"extra access", refreshID, refreshID + `","itmo:sso`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			w := newWorld(t)
+			w.b.MeData = strings.Replace(valid, tt.field, tt.replacement, 1)
+			w.phone(t, pair.KindConnect, 100001, false)
+			err := w.flow.Pair(context.Background(), false)
+			if !errors.Is(err, pair.ErrBundle) || len(w.f.RefreshTokens) != 0 || w.b.SelfRevokes != 1 {
+				t.Fatalf("unexpected pairing outcome: %v", err)
+			}
+			if _, err := w.files.Token(); err == nil {
+				t.Fatal("saved the connection")
+			}
+			if _, _, ok, err := w.files.Session(); ok || err != nil {
+				t.Fatal("saved the session")
 			}
 		})
 	}
