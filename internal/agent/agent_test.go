@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -90,7 +91,7 @@ func (h *harness) saveSession(t *testing.T, access string, mtimeShift time.Durat
 }
 
 func sportEvent(seq int64, id string, lessonID int64) backend.Event {
-	return backend.Event{Seq: seq, ID: id, Type: "SPORT_FREE_SIGN_LESSONS_PAYLOAD", ExpiresAt: fake.Now.Add(time.Hour),
+	return backend.Event{Seq: seq, ID: id, Type: "SPORT_FREE_SIGN_LESSONS_PAYLOAD", OccurredAt: fake.Now, ExpiresAt: fake.Now.Add(time.Hour),
 		Payload: fake.Payload(fake.Lesson(lessonID, "2026-10-07T10:00+03:00", "2026-10-07T11:30+03:00"))}
 }
 
@@ -214,7 +215,7 @@ func TestRevokedAlphaSessionIsNotLoggedOut(t *testing.T) {
 
 func TestSameEventNeverBooksTwice(t *testing.T) {
 	h := newHarness(t, true)
-	h.b.Entries["free"] = "[" + fake.FreeEntry(9001, "WAITING", false) + "]"
+	h.b.Entries["free"] = "[" + fake.FreeEntry(9001, "NOTIFIED", false) + "]"
 	ev := sportEvent(1, "sport-free:11:1", 9001)
 	again := ev
 	again.Seq = 2
@@ -253,7 +254,7 @@ func newHarnessFrom(t *testing.T, old *harness) *harness {
 
 func TestRedeliveredEventAfterCrashOnlyReportsSatisfied(t *testing.T) {
 	h := newHarness(t, true)
-	h.b.Entries["free"] = "[" + fake.FreeEntry(9001, "NOTIFIED", false) + "]"
+	h.b.Entries["free"] = "[" + strings.Replace(fake.FreeEntry(9001, "NOTIFIED", false), `"notificationAttempts":1`, `"notificationAttempts":2`, 1) + "]"
 	h.f.Chosen = []int64{9001} // booked before the crash, not reported
 	h.b.Responses = []fake.Response{page(9, sportEvent(9, "sport-free:11:2", 9001))}
 	if err := h.a.Run(h.ctx); err != nil {
@@ -270,7 +271,7 @@ func TestRedeliveredEventAfterCrashOnlyReportsSatisfied(t *testing.T) {
 
 func TestSessionClosed(t *testing.T) {
 	h := newHarness(t, true)
-	h.b.Entries["free"] = "[" + fake.FreeEntry(9001, "WAITING", false) + "]"
+	h.b.Entries["free"] = "[" + fake.FreeEntry(9001, "NOTIFIED", false) + "]"
 	h.f.Set(func(f *fake.ITMO) { f.MyStatus, f.TokenStatus, f.TokenBody = 401, 400, `{"error":"invalid_grant"}` })
 	polls := 0
 	h.b.BeforeEvents = func(string) {
@@ -278,7 +279,7 @@ func TestSessionClosed(t *testing.T) {
 			h.saveSession(t, "SECRET-ACCESS-NEW", time.Hour) // renew wrote a new file
 		}
 	}
-	h.b.Responses = []fake.Response{page(1, sportEvent(1, "e1", 9001)), page(2, sportEvent(2, "e2", 9001)), page(2)}
+	h.b.Responses = []fake.Response{page(1, sportEvent(1, "sport-free:11:1", 9001)), page(2, sportEvent(2, "sport-free:11:2", 9001)), page(2)}
 	if err := h.a.Run(h.ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -342,11 +343,11 @@ func TestHealth(t *testing.T) {
 func TestLogsNeverContainTokens(t *testing.T) {
 	h := newHarness(t, true)
 	h.saveSession(t, "", 0) // forces a refresh, so new tokens pass through
-	h.b.Entries["free"] = "[" + fake.FreeEntry(9001, "WAITING", false) + "]"
+	h.b.Entries["free"] = "[" + fake.FreeEntry(9001, "NOTIFIED", false) + "]"
 	friend, _ := json.Marshal(map[string]any{"event": "REQUEST_RECEIVED", "user": map[string]any{"isu": 2, "name": "Друг Первый"}})
 	h.b.Responses = []fake.Response{
 		{Status: 500},
-		page(2, sportEvent(1, "e1", 9001), backend.Event{Seq: 2, ID: "f1", Type: "FRIENDSHIP_EVENT_PAYLOAD", Payload: friend}),
+		page(2, sportEvent(1, "sport-free:11:1", 9001), backend.Event{Seq: 2, ID: "f1", Type: "FRIENDSHIP_EVENT_PAYLOAD", Payload: friend}),
 		page(3, backend.Event{Seq: 3, ID: "x", Type: "SOMETHING_NEW"}),
 		{Status: 401, Code: "unauthorized"},
 	}
@@ -421,5 +422,47 @@ func TestStatusAsksTheServer(t *testing.T) {
 	Status(h.a.Files, nil, h.a.Server(h.ctx), fake.Now, &out)
 	if !strings.Contains(out.String(), "Сервер сейчас: не ответил") || strings.Contains(out.String(), fake.AgentToken) {
 		t.Fatalf("status with the server down:\n%s", out.String())
+	}
+}
+
+// A report is an assertion, not an instruction to retry the sign-up. Even a
+// lost acknowledgement must not cause another booking or a lesson-wide cancel.
+func TestRefusalRedeliveryAndLegacyBackend(t *testing.T) {
+	for _, status := range []int{0, 403, 404, 429, 500, -1} {
+		t.Run(fmt.Sprint(status), func(t *testing.T) {
+			h := newHarness(t, true)
+			h.b.Entries["free"] = "[" + fake.FreeEntry(9001, "NOTIFIED", false) + "]"
+			h.b.RejectionStatus = status
+			h.f.SignStatus, h.f.SignBody = 400, `{"error_code":137,"error_message":"synthetic-private-refusal"}`
+			ev := sportEvent(1, "sport-free:11:1", 9001)
+			// Fields inside the payload must not override the event's identity.
+			ev.Payload = append(json.RawMessage(`{"attempt":"sport-auto:999:9","lessonId":123,`), ev.Payload[1:]...)
+			again := ev
+			again.Seq = 2
+			h.b.Responses = []fake.Response{page(1, ev), page(2, again)}
+			if err := h.a.Run(h.ctx); err != nil {
+				t.Fatal(err)
+			}
+			h2 := newHarnessFrom(t, h)
+			h2.b.Responses = []fake.Response{page(2, again)}
+			if err := h2.a.Run(h2.ctx); err != nil {
+				t.Fatal(err)
+			}
+			reports, syncs, _ := h.b.Calls()
+			signs, _ := h.f.Snapshot()
+			if !slices.Equal(signs, []int64{9001}) || !slices.Equal(reports, []string{`rejected/{"attempt":"sport-free:11:1","lessonId":9001}`}) ||
+				len(syncs) != 0 || len(h.n.All()) != 0 {
+				t.Fatalf("unexpected effects: signs=%d reports=%d syncs=%d", len(signs), len(reports), len(syncs))
+			}
+			logs := h.logs.String()
+			if strings.Contains(logs, "synthetic-private") || strings.Contains(logs, "Плавание") ||
+				strings.Contains(logs, "report unconfirmed") != (status != 0) {
+				t.Fatal("unsafe or inaccurate rejection log")
+			}
+			state, err := h.a.Files.State()
+			if err != nil || len(state.Sport) != 1 || state.Sport[0].Outcome != "REJECTED" || strings.Contains(OutcomeLabel("REJECTED"), "отмен") {
+				t.Fatal("report must not claim a cancellation")
+			}
+		})
 	}
 }

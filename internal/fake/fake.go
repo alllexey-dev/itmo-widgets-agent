@@ -62,7 +62,9 @@ type Backend struct {
 	ItmoParams   []string
 	Afters       []string
 	Reports      []string
-	Syncs        [][]int64
+	// RejectionStatus injects a refusal report failure, e.g. a pre-#100 Backend.
+	RejectionStatus int
+	Syncs           [][]int64
 	// Statuses are the PUT /api/client/status bodies.
 	Statuses []map[string]string
 	// Created are the bodies of POST /api/pair/challenges and /api/client/pair/renew.
@@ -150,6 +152,16 @@ func (b *Backend) serve(w http.ResponseWriter, r *http.Request) {
 		var req map[string]string
 		_ = json.Unmarshal(body, &req)
 		b.Statuses = append(b.Statuses, req)
+		ok(w, `{}`)
+	case p == "/api/client/sport/attempts/rejected" && r.Method == http.MethodPost:
+		b.Reports = append(b.Reports, "rejected/"+string(body))
+		if b.RejectionStatus < 0 {
+			panic(http.ErrAbortHandler) // Received the request, lost the response.
+		}
+		if b.RejectionStatus != 0 {
+			fail(w, b.RejectionStatus, "synthetic-private-upstream")
+			return
+		}
 		ok(w, `{}`)
 	case len(parts) == 5 && parts[1] == "sport" && parts[3] == "entry" && parts[4] == "my":
 		queue := strings.TrimSuffix(parts[2], "-sign")
@@ -373,9 +385,9 @@ func Payload(lessons ...string) json.RawMessage {
 
 // FreeEntry and AutoEntry are entry/my items.
 func FreeEntry(lessonID int64, status string, cancelled bool) string {
-	return fmt.Sprintf(`{"id":11,"lessonId":%d,"status":%q,"isCancelled":%t,"type":"free"}`, lessonID, status, cancelled)
+	return fmt.Sprintf(`{"id":11,"lessonId":%d,"status":%q,"isCancelled":%t,"type":"free","notificationAttempts":1,"maxNotificationAttempts":3,"lastNotifiedAt":%q}`, lessonID, status, cancelled, Now.Format(time.RFC3339))
 }
 
 func AutoEntry(realLessonID int64, status string) string {
-	return fmt.Sprintf(`{"id":21,"prototypeLessonId":9101,"realLessonId":%d,"status":%q,"isCancelled":false,"type":"auto"}`, realLessonID, status)
+	return fmt.Sprintf(`{"id":21,"prototypeLessonId":9101,"realLessonId":%d,"status":%q,"isCancelled":false,"type":"auto","notificationAttempts":1,"maxNotificationAttempts":3,"lastNotifiedAt":%q}`, realLessonID, status, Now.Format(time.RFC3339))
 }

@@ -90,7 +90,7 @@ func OutcomeLabel(outcome string) string {
 	case "NO_CAPACITY":
 		return "мест нет, ждёт в очереди"
 	case "REJECTED":
-		return "ИТМО отказал, запись отменена"
+		return "ИТМО отказал"
 	case "RETRY_LATER":
 		return "не получилось, повторит сервер"
 	}

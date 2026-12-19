@@ -9,7 +9,11 @@
 
 - Sport: recognise HTTP 400 with code 137 and legacy 2xx refusals. A lack of places alone keeps the queue
   entry. Access errors and malformed success bodies no longer decide a booking. On other refusals, recheck
-  the chosen lessons before cancelling: another device may have booked the lesson in the meantime.
+  the chosen lessons before reporting: another device may have booked the lesson in the meantime.
+- Report a confirmed refusal only for the current agent attempt. Requires
+  [Backend #100](https://github.com/alllexey-dev/itmo-widgets-backend/pull/100) first. On older servers
+  or a failed report, never fall back to cancelling by lesson. Backend notifies the phone after a
+  committed cancellation; the agent no longer duplicates refusals in ntfy.
 
 ## 0.2.1
 

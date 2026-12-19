@@ -305,12 +305,8 @@ func (a *Agent) closeSession(ctx context.Context) {
 
 func (a *Agent) handleEvent(ctx context.Context, ev backend.Event) error {
 	log := a.Log.With("type", ev.Type, "seq", ev.Seq)
-	var queue string
 	switch ev.Type {
-	case "SPORT_FREE_SIGN_LESSONS_PAYLOAD":
-		queue = "free"
-	case "SPORT_AUTO_SIGN_LESSONS_PAYLOAD":
-		queue = "auto"
+	case "SPORT_FREE_SIGN_LESSONS_PAYLOAD", "SPORT_AUTO_SIGN_LESSONS_PAYLOAD":
 	case "FRIENDSHIP_EVENT_PAYLOAD":
 		if a.Features["friends"] {
 			a.friendship(ctx, ev.Payload)
@@ -327,11 +323,7 @@ func (a *Agent) handleEvent(ctx context.Context, ev backend.Event) error {
 		log.Info("sport event skipped: no working ITMO session")
 		return nil
 	}
-	if !ev.ExpiresAt.IsZero() && !a.Now().Before(ev.ExpiresAt) {
-		log.Info("sport event expired, skipped")
-		return nil
-	}
-	err := a.Sport.Handle(ctx, queue, ev.Payload)
+	err := a.Sport.Handle(ctx, ev)
 	if errors.Is(err, itmo.ErrSessionClosed) {
 		a.closeSession(ctx)
 		return nil

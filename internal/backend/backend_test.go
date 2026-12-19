@@ -49,3 +49,25 @@ func TestRequestsCarryXClient(t *testing.T) {
 		t.Fatalf("User-Agent %q, X-Client %q", ua, xc)
 	}
 }
+
+func TestReportRejectionRequiresAcknowledgementAndNeverFollowsRedirects(t *testing.T) {
+	for _, body := range []string{"redirect", "not JSON", `{"success":true,"data":null}`, `{"success":true,"data":{"message":"private"}}`, `{"success":false,"data":{}}`} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != "POST" || r.URL.Path != "/api/client/sport/attempts/rejected" {
+				t.Error("unexpected fallback request")
+				return
+			}
+			if body == "redirect" {
+				http.Redirect(w, r, "/api/sport/free-sign/lesson/9001/cancel", 307)
+				return
+			}
+			w.Write([]byte(body))
+		}))
+		client := Client{BaseURL: srv.URL, HTTP: srv.Client()}
+		err := client.ReportRejection(t.Context(), "sport-free:11:1", 9001)
+		srv.Close()
+		if err == nil {
+			t.Fatal("invalid acknowledgement accepted")
+		}
+	}
+}

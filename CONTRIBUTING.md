@@ -98,6 +98,20 @@ another agent runs with this directory and `run` exits. Closing the listener rem
   `platform` and its own «Выглядеть как обычный браузер» switch. The agent never signs in to ITMO.ID itself, so it
   has no label setting of its own; its User-Agent on refresh does not change the label.
 
+## Sport refusals
+
+Deploy [Backend #100](https://github.com/alllexey-dev/itmo-widgets-backend/pull/100) before releasing this agent.
+Both the Kotlin and Go backends use the event ID `sport-<auto|free>:<entryId>:<attempt>` and send one lesson
+per reservation. Match it to `entry/my`: same queue, entry, attempt and lesson (`realLessonId` for auto);
+check the event expiry, lesson end and 15-minute window from `lastNotifiedAt`. The current status must be
+`NOTIFIED` or `GAVE_UP_NOTIFYING` at the entry's own last attempt. Never infer the maximum from a release.
+
+After a confirmed refusal and a fresh negative `/chosen` check, send only the event ID and lesson ID to
+`POST /api/client/sport/attempts/rejected` as `{"attempt":"sport-free:11:1","lessonId":9001}`.
+A successful empty acknowledgement can also mean the reservation is obsolete. Do not retry the sign-up
+or fall back to a lesson-wide cancel on 403 (including an older server), 404, timeout or lost acknowledgement.
+Only Backend can notify about a committed cancellation.
+
 ## The ITMO client exception
 
 In the ITMO.Widgets ecosystem [MyItmoApi](https://github.com/alllexey123/MyItmoApi) is the only client for official
