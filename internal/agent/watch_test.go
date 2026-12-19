@@ -204,6 +204,55 @@ func TestOneGradeGrantRefreshesOnlySelectedInputsAndSurvivesRestart(t *testing.T
 	})
 }
 
+// Use the very same running observer through a complete series of edits made on a phone.
+func TestOneAgentAcrossPlanEdits(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		world := setupWatch(t)
+		a := world.a
+		defer a.stopWatch(false)
+		world.plans = "[]"
+		a.updateWatch(t.Context(), false)
+		synctest.Wait()
+		loop := a.watching
+		if loop == nil || world.downloads != 0 || len(world.sent) != 0 {
+			t.Fatal("an initially empty watch list must start the agent without a sheet read or signal")
+		}
+		step := func(name, plans, csv, grant string, downloads bool, count int) {
+			t.Helper()
+			last := world.downloads
+			// Six minutes on synctest's clock covers even the maximum five-minute poll jitter.
+			world.next(6*time.Minute, func() {
+				world.plans, world.csv, world.allowed = plans, csv, grant
+			})
+			if a.watching != loop || len(world.sent) != count || (world.downloads > last) != downloads {
+				t.Fatalf("%s: sent %d, downloads %d", name, len(world.sent), world.downloads-last)
+			}
+			for _, body := range world.sent {
+				if body != `{"kinds":["sheets"]}` {
+					t.Fatal("unexpected signal")
+				}
+			}
+		}
+		const changed = `[{"sheetId":"test_sheet-ID_1234567890","cells":[{"gid":42,"column":2,"headerHash":"e8fa7ecfc0eeee2c4e1acb7f5ca613a807837a9d672deedf4cdf677edc21b2aa"}]}]`
+		const header = "ИСУ,Итог зачет,Другая\n123456,"
+		step("added", sheetSelector, header+"71,21", gradeGrant, true, 0)
+		step("neighbor only", sheetSelector, header+"71,22", gradeGrant, true, 0)
+		step("first changed", sheetSelector, header+"72,22", gradeGrant, true, 1)
+		step("selector switched", changed, header+"73,26", gradeGrant, true, 1)
+		step("old input", changed, header+"74,26", gradeGrant, true, 1)
+		step("new input", changed, header+"74,27", gradeGrant, true, 2)
+		step("removed", "[]", header+"74,28", gradeGrant, false, 2)
+		step("added again", changed, header+"74,29", gradeGrant, true, 2)
+		step("access withdrawn", changed, header+"74,30", "", false, 2)
+		if _, ok := loop.worker.Snapshot()[watch.Sheets]; ok {
+			t.Fatal("sheet state survived grant removal")
+		}
+		step("re-granted", changed, header+"74,31", gradeGrant, true, 2)
+		step("other student", changed, header+"74,31\n654321,51,60", gradeGrant, true, 2)
+		step("own change", changed, header+"74,32", gradeGrant, true, 3)
+	})
+}
+
 func TestWatchNeverUsesLegacyForeignOrUnverifiedAccess(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		w := setupWatch(t)

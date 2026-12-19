@@ -49,6 +49,7 @@ type source struct {
 	kind     Kind
 	interval time.Duration
 	fetch    func(context.Context, time.Time) (checkpoint, error)
+	recheck  func(context.Context, time.Time) (checkpoint, error) // optional plan check before a delayed hint
 
 	enabled     bool
 	next, retry time.Time
@@ -74,12 +75,13 @@ func New(now func() time.Time, sources Sources, signal Signal, previous State) *
 		now: now, signal: signal, state: make(State), wake: make(chan struct{}, 1),
 		jitter: func(d time.Duration) time.Duration { return d - d/10 + rand.N(d/5+1) },
 	}
-	add := func(kind Kind, size int, fetch func(context.Context, time.Time) (checkpoint, error)) {
-		w.sources = append(w.sources, &source{kind: kind, interval: pollInterval, fetch: fetch})
+	add := func(kind Kind, size int, fetch func(context.Context, time.Time) (checkpoint, error)) *source {
+		s := &source{kind: kind, interval: pollInterval, fetch: fetch}
+		w.sources = append(w.sources, s)
 		if c, ok := previous[kind]; ok && len(c.Hashes) == size {
 			if kind == Sheets {
 				if len(c.Cells) > maxSheetCells {
-					return
+					return s
 				}
 				c.Pending = false
 				for _, cell := range c.Cells {
@@ -90,6 +92,7 @@ func New(now func() time.Time, sources Sources, signal Signal, previous State) *
 			}
 			w.state[kind] = c.clone()
 		}
+		return s
 	}
 	if sources.Schedule != nil {
 		add(Schedule, scheduleDays, func(ctx context.Context, now time.Time) (checkpoint, error) {
@@ -121,7 +124,7 @@ func New(now func() time.Time, sources Sources, signal Signal, previous State) *
 		})
 	}
 	if s := sources.Sheets; s != nil && s.Plans != nil && s.OpenCSV != nil {
-		add(Sheets, 0, s.fetcher())
+		add(Sheets, 0, s.fetcher(false)).recheck = s.fetcher(true)
 	}
 	return w
 }
@@ -231,15 +234,25 @@ func (w *Watcher) RunGranted(ctx context.Context, grants func(context.Context) (
 func (w *Watcher) poll(ctx context.Context, s *source) {
 	w.mu.Lock()
 	now := w.now().In(moscow)
-	if !s.enabled || s.next.After(now) || ctx.Err() != nil {
+	if !s.enabled || ctx.Err() != nil {
 		w.mu.Unlock()
 		return
+	}
+	fetch := s.fetch
+	recheck := s.next.After(now)
+	if recheck {
+		// The one-minute retry and the end of quiet hours can fall between CSV polls.
+		if s.recheck == nil || !w.state[s.kind].Pending || s.sendAt(now).After(now) {
+			w.mu.Unlock()
+			return
+		}
+		fetch = s.recheck
 	}
 	call, cancel := context.WithCancel(ctx)
 	s.cancel = cancel
 	w.mu.Unlock()
 
-	next, err := s.fetch(budget.ForWatch(call), now)
+	next, err := fetch(budget.ForWatch(call), now)
 
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -249,9 +262,14 @@ func (w *Watcher) poll(ctx context.Context, s *source) {
 	if call.Err() != nil {
 		return
 	}
-	s.next = w.now().Add(w.jitter(s.interval))
+	if !recheck {
+		s.next = w.now().Add(w.jitter(s.interval))
+	}
 	if err == nil {
 		w.state[s.kind] = w.state[s.kind].observe(next)
+	} else if s.recheck != nil && w.state[s.kind].Pending {
+		// An unavailable plan cannot confirm the queued choice. Retain it, but do not send it yet.
+		s.retry = w.now().Add(retryInterval)
 	}
 }
 

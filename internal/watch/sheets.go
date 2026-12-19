@@ -102,7 +102,7 @@ func sheetSelection(isu int, plans []SheetPlan) (map[sheetTab][]selectedCell, er
 }
 
 // nextTab belongs to one watcher's serial poll loop. Never retain a sheet id between polls.
-func (s SheetSource) fetcher() func(context.Context, time.Time) (checkpoint, error) {
+func (s SheetSource) fetcher(planOnly bool) func(context.Context, time.Time) (checkpoint, error) {
 	nextTab := 0
 	return func(ctx context.Context, _ time.Time) (checkpoint, error) {
 		isu, plans, err := s.Plans(ctx)
@@ -120,6 +120,10 @@ func (s SheetSource) fetcher() func(context.Context, time.Time) (checkpoint, err
 			for _, cell := range selected {
 				cells[cell.key] = cellFingerprint{} // requested but not read
 			}
+		}
+		if planOnly {
+			// observeCells retains existing values for these keys, dropping only removed choices.
+			return checkpoint{Cells: cells}, nil
 		}
 		slices.SortFunc(order, func(a, b sheetTab) int {
 			return cmp.Or(cmp.Compare(a.id, b.id), cmp.Compare(a.gid, b.gid))

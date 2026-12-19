@@ -415,3 +415,86 @@ func TestSheetsRevocationCancelsReadAndDoesNotRestoreTheSelection(t *testing.T) 
 		}
 	})
 }
+
+func TestSheetsChangedPlanBeforeSixWithdrawsHintBetweenPolls(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := sheetFixture{plans: choices(scoreCell), body: scoreCSV, owner: 123456}
+		sent := make(outbox, 8)
+		w := watcher(at(5, 53), f.source(), sent.send, nil)
+		defer startLoop(t, w, Sheets)()
+		f.body = strings.Replace(scoreCSV, ",71", ",73", 1)
+		f.tick(pollInterval) // 05:58: a pending change; the next CSV poll is at 06:03.
+		if !w.Snapshot()[Sheets].Pending || len(sent) != 0 {
+			t.Fatal("night hint not held")
+		}
+		f.plans = choices(otherCell)
+		f.tick(2 * time.Minute)
+		if len(sent) != 0 || w.Snapshot()[Sheets].Pending || f.reads != 2 {
+			t.Fatal("changed selector reached the morning signal or triggered an extra CSV read")
+		}
+		f.tick(3 * time.Minute)
+		if len(sent) != 0 || f.reads != 3 {
+			t.Fatal("new choice did not start silently on its original poll")
+		}
+		f.body = strings.Replace(f.body, ",21", ",29", 1)
+		f.tick(pollInterval)
+		sent.expect(t, Sheets)
+	})
+}
+
+func TestSheetsDeletedAfterFailedSignalIsNotRetried(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := sheetFixture{plans: choices(scoreCell), body: scoreCSV, owner: 123456}
+		var attempts int
+		w := watcher(midday, f.source(), func(context.Context, []Kind) error {
+			attempts++
+			return errors.New("offline")
+		}, nil)
+		defer startLoop(t, w, Sheets)()
+		f.body = strings.Replace(scoreCSV, ",71", ",73", 1)
+		f.tick(pollInterval)
+		if attempts != 1 || !w.Snapshot()[Sheets].Pending {
+			t.Fatal("first attempt was not retained")
+		}
+		f.plans = []SheetPlan{}
+		f.tick(retryInterval)
+		if attempts != 1 || w.Snapshot()[Sheets].Pending || f.reads != 2 {
+			t.Fatal("removed sheet was retried")
+		}
+	})
+}
+
+func TestSheetsMissingPlanDefersOnlyTheSheetHint(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := sheetFixture{plans: choices(scoreCell), body: scoreCSV, owner: 123456}
+		sources := f.source()
+		score := answers(1.0, 2.0)
+		sources.Marks = func(context.Context, int, int) ([]Mark, error) {
+			return []Mark{{CurrentScore: score()}}, nil
+		}
+		sent := make(outbox, 8)
+		w := watcher(at(5, 53), sources, sent.send, nil)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		go func() {
+			if err := w.RunGranted(ctx, func(context.Context) ([]Kind, error) { return []Kind{Marks, Sheets}, nil }); err != nil {
+				t.Errorf("run: %v", err)
+			}
+		}()
+		synctest.Wait()
+		f.body = strings.Replace(scoreCSV, ",71", ",73", 1)
+		f.tick(pollInterval)
+		f.planErr = errors.New("unavailable")
+		f.tick(2 * time.Minute)
+		sent.expect(t, Marks)
+		if !w.Snapshot()[Sheets].Pending || f.reads != 2 {
+			t.Fatal("missing plan lost a hint or read a tab")
+		}
+		f.planErr = nil
+		f.tick(retryInterval)
+		sent.expect(t, Sheets)
+		if w.Snapshot()[Sheets].Pending || f.reads != 2 {
+			t.Fatal("retry did not use only the current plan")
+		}
+	})
+}
