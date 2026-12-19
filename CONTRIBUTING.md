@@ -52,6 +52,7 @@ clock is injected.
 | `internal/pair` | pairing (`CONNECT`, `RENEW`): HPKE key, commitment, QR and link, claim, bundle checks |
 | `internal/state` | `agent-token` (the `iwc_` connection token), `session.json` (own ITMO session with `sid` and its end), `state.json`; atomic writes, mode 0600 |
 | `internal/budget` | per-host request ceiling in the HTTP transport (60 per hour to ITMO) |
+| `internal/watch` | change detection for schedule, marks and the pass; not started by the agent |
 | `internal/notify` | ntfy notifications |
 | `internal/config` | environment and `agent.env` |
 | `internal/tui` | the terminal screen: pairing and status, plain ANSI over `golang.org/x/term` |
@@ -113,6 +114,23 @@ implements exactly four calls and nothing else:
 MyItmoApi stays the reference: when a wire detail changes, change it there first and mirror it here (envelope
 `error_code`/`code`, 401 handling, the sign-up outcome mapping of `SportSignResult`, `ItmoIdClient.logout`). A new
 ITMO call needs the owner's decision.
+
+## Watcher integration (not enabled)
+
+The current agent still uses `budget.New` (60 requests per host in a rolling hour). A source receives a
+watch-marked context: pass it through every HTTP request including session refresh. The default transport
+refuses those requests. For tests, `budget.NewWithWatch(base, 60, 60, time.Hour, now)` keeps two independent
+allowances per host: 60 for sport and session maintenance, 60 for all watchers combined. Neither borrows
+from the other. With one programme and no retries, five-minute checks would use about 48 watcher requests
+per hour (schedule, programmes, subjects and pass). Additional programmes, jitter and retries can spend
+the rest. An exhausted budget fails immediately, never sleeps with the session locked.
+
+`backend.Client.Signal` is a `watch.Signal`: one authenticated `POST /api/client/signals` containing only
+`kinds` (`schedule`, `marks`, `qr`). A success means accepted, not delivered. The watcher retries a failed
+batch after one minute, outside source calls. Before enabling reads, wire the current connection's
+`watch:*` grants and live My ITMO session into `SetEnabled`, cancel them on revocation, and serialize
+access to the shared session only during ITMO work. Never hold that lock over signal delivery or retries.
+No watcher grants, polling or new ITMO calls are enabled by this infrastructure.
 
 ## Rules
 

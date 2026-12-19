@@ -10,6 +10,8 @@ import (
 	"slices"
 	"sync"
 	"time"
+
+	"github.com/alllexey-dev/itmo-widgets-agent/internal/budget"
 )
 
 type Kind string
@@ -27,7 +29,8 @@ const (
 var moscow = time.FixedZone("MSK", 3*60*60)
 
 // Sources return complete answers only; partial data, a budget refusal or no session
-// must return an error. Nil callbacks are unavailable. Calls must honor cancellation.
+// must return an error. Nil callbacks are unavailable. Carry the supplied context
+// through all HTTP work so cancellation and the watcher budget both apply.
 type Sources struct {
 	// Schedule receives [start, end), both midnight in Moscow.
 	Schedule func(ctx context.Context, start, end time.Time) ([]Lesson, error)
@@ -200,7 +203,7 @@ func (w *Watcher) poll(ctx context.Context, s *source) {
 	s.cancel = cancel
 	w.mu.Unlock()
 
-	next, err := s.fetch(call, now)
+	next, err := s.fetch(budget.ForWatch(call), now)
 
 	w.mu.Lock()
 	defer w.mu.Unlock()

@@ -5,12 +5,16 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/alllexey-dev/itmo-widgets-agent/internal/budget"
 )
 
 var midday = time.Date(2026, 12, 19, 9, 0, 0, 0, time.UTC) // 12:00 Moscow
@@ -356,6 +360,52 @@ func TestRevocationDropsNightHints(t *testing.T) {
 		synctest.Wait()
 		if len(signals) != 0 || w.Snapshot()[Marks].Pending {
 			t.Fatal("a new grant inherited an old hint")
+		}
+	})
+}
+
+type syntheticTransport struct{}
+
+func (syntheticTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	return &http.Response{StatusCode: http.StatusOK}, nil
+}
+
+// Drive the real timer, not a direct call to the transport. A source may need
+// several requests (including refresh); none of them may use the sport quota.
+func TestPendingSignalAndExhaustedReadsLeaveSportAvailable(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		tr := budget.NewWithWatch(syntheticTransport{}, 1, 2, time.Hour, time.Now)
+		request := func(ctx context.Context) error {
+			ctx, cancel := context.WithTimeout(ctx, time.Second)
+			defer cancel()
+			_, err := tr.RoundTrip(httptest.NewRequestWithContext(ctx, http.MethodGet, "https://same.test/", nil))
+			return err
+		}
+		pass := answers("first", "changed")
+		reads := make(chan error, 3)
+		sources := Sources{QR: func(ctx context.Context) (string, error) {
+			err := request(ctx)
+			reads <- err
+			return pass(), err
+		}}
+		w := watcher(midday, sources, func(context.Context, []Kind) error {
+			return errors.New("signal rate limited")
+		}, nil)
+		defer startLoop(t, w, QR)()
+		advance(5 * time.Minute)
+		if <-reads != nil || <-reads != nil || !w.Snapshot()[QR].Pending {
+			t.Fatal("wanted a pending hint after two successful reads")
+		}
+		if err := request(t.Context()); err != nil {
+			t.Fatalf("sport blocked while the signal backs off: %v", err)
+		}
+		advance(5 * time.Minute)
+		if !errors.Is(<-reads, budget.ErrExceeded) || !w.Snapshot()[QR].Pending {
+			t.Fatal("watcher crossed its ceiling or lost a pending hint")
+		}
+		w.SetEnabled()
+		if len(w.Snapshot()) != 0 {
+			t.Fatal("revocation during backoff did not clear the pending hint")
 		}
 	})
 }
