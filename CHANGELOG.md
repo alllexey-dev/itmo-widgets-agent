@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- On the development Backend only, `IW_DEV_WATCH=1` lets a new pairing offer optional
+  schedule, grade (including sheet) and pass checks. Existing connections, renewals and
+  production pairing are unchanged.
 - Pairing and QR renewal use protocol 2, with grants on the phone and My ITMO access in `status`.
   Existing sessions need no migration. An older phone may need an app update before scanning a new QR.
 - Prepare an isolated recovery step for a lost session acknowledgement. It is not active in the agent.

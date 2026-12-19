@@ -17,6 +17,7 @@ import (
 
 const (
 	DefaultBackendURL = "https://widgets.alllexey.dev"
+	DevBackendURL     = "https://dev.widgets.alllexey.dev"
 	FileName          = "agent.env"
 )
 
@@ -26,6 +27,7 @@ type Config struct {
 	TokenFile  string
 	Name       string
 	Features   map[string]bool
+	DevWatch   bool // request optional watch permissions on new dev pairings only
 	// UI is "auto" (a screen on a terminal, plain logs otherwise), "tui" or "plain".
 	UI       string
 	LogLevel slog.Level
@@ -60,6 +62,15 @@ func Load(getenv func(string) string) (Config, error) {
 	}
 	if err := checkBackendURL(cfg.BackendURL); err != nil {
 		return Config{}, err
+	}
+	if cfg.BackendURL == DevBackendURL {
+		switch get("IW_DEV_WATCH", "0") {
+		case "0":
+		case "1":
+			cfg.DevWatch = true
+		default:
+			return Config{}, errors.New("IW_DEV_WATCH must be 0 or 1")
+		}
 	}
 	if cfg.Name, err = cleanName(cfg.Name); err != nil {
 		return Config{}, err
