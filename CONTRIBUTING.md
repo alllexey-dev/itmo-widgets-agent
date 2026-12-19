@@ -125,6 +125,14 @@ from the other. With one programme and no retries, five-minute checks would use 
 per hour (schedule, programmes, subjects and pass). Additional programmes, jitter and retries can spend
 the rest. An exhausted budget fails immediately, never sleeps with the session locked.
 
+`internal/watch/project` converts in-memory MyItmoApi replies without making requests. `ScheduleDates`
+maps the Moscow window to inclusive dates; `Schedule` needs every day, including days with `lessons: []`.
+Pass every `Periods` result (main plan and sequential semester) to `Marks` with its corresponding book.
+A missing or empty book skips the whole observation: even a genuinely empty programme delays mark checks
+until it has rows. Explicit null scores and grades are valid. `Pass` preserves the exact hexadecimal text.
+Return projection errors to the watcher, never an empty success: it keeps the previous baseline and any
+pending signal. Never log replies, marks, lessons or the pass.
+
 `backend.Client.Signal` is a `watch.Signal`: one authenticated `POST /api/client/signals` containing only
 `kinds` (`schedule`, `marks`, `qr`). A success means accepted, not delivered. The watcher retries a failed
 batch after one minute, outside source calls. Before enabling reads, wire the current connection's
