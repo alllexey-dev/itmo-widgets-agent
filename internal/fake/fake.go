@@ -48,9 +48,10 @@ type Response struct {
 }
 
 type Backend struct {
-	Srv   *httptest.Server
-	Token string
-	Isu   int64
+	Srv    *httptest.Server
+	Token  string
+	Isu    int64
+	MeData string // Optional answer to GET /api/client/me, inside the envelope.
 
 	mu        sync.Mutex
 	Responses []Response
@@ -143,7 +144,13 @@ func (b *Backend) serve(w http.ResponseWriter, r *http.Request) {
 		b.Token = ""
 		ok(w, `{}`)
 	case p == "/api/client/me":
-		ok(w, fmt.Sprintf(`{"isu":%d,"connection":{"id":"c1","client":"agent","name":"nas","itmoStatus":"ok","scopes":[`+
+		if b.MeData != "" {
+			ok(w, b.MeData)
+			return
+		}
+		ok(w, fmt.Sprintf(`{"isu":%d,"connection":{"id":"c1","client":"agent","name":"nas","itmoStatus":"ok",`+
+			`"clientId":"itmo-widgets-agent","itmoGrants":["itmo:refresh:student-personal-cabinet"],`+
+			`"itmo":{"sid":"sid-new","expiresAt":"2027-01-05T06:00:00Z"},"scopes":[`+
 			`{"scope":{"id":"sport","title":"Запись на физкультуру","description":"d"},"granted":true},`+
 			`{"scope":{"id":"friends:read","title":"Друзья","description":"d"},"granted":false}]}}`, b.Isu))
 	case p == "/api/client/status" && r.Method == http.MethodPut:

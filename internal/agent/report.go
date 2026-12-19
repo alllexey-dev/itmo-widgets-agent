@@ -179,6 +179,9 @@ func Status(files state.Files, live *Live, server *Server, now time.Time, out io
 		}
 		fmt.Fprintf(out, "Подключение: агент «%s», ISU %d, доступ: %s\n", server.Me.Connection.Name, server.Me.Isu,
 			strings.Join(granted, ", "))
+		if slices.Contains(server.Me.Connection.ItmoGrants, backend.RefreshGrantID) {
+			fmt.Fprintln(out, "Доступ ИТМО: My ITMO")
+		}
 	}
 	fmt.Fprintf(out, "Сессия ИТМО: %s\n", session)
 	fmt.Fprintf(out, "Курсор событий: %d\n", r.Cursor)

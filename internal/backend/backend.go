@@ -92,9 +92,12 @@ type ClientMe struct {
 
 // Connection is the part of ConnectionInfo the agent shows.
 type Connection struct {
-	ID     string `json:"id"`
-	Name   string `json:"name"`
-	Scopes []struct {
+	ID         string      `json:"id"`
+	Name       string      `json:"name"`
+	ClientID   string      `json:"clientId"`
+	ItmoGrants []string    `json:"itmoGrants"`
+	Itmo       *SessionRef `json:"itmo"`
+	Scopes     []struct {
 		Scope struct {
 			ID    string `json:"id"`
 			Title string `json:"title"`
@@ -103,6 +106,15 @@ type Connection struct {
 	} `json:"scopes"`
 	ItmoStatus string `json:"itmoStatus"`
 }
+
+// SessionRef contains no credentials, but its id still does not belong in logs or status output.
+type SessionRef struct {
+	Sid       string    `json:"sid"`
+	ExpiresAt time.Time `json:"expiresAt"`
+}
+
+func (SessionRef) String() string   { return "SessionRef[redacted]" }
+func (SessionRef) GoString() string { return "SessionRef[redacted]" }
 
 func (c *Client) Me(ctx context.Context) (ClientMe, error) {
 	var out ClientMe
@@ -173,15 +185,26 @@ func (c *Client) SyncSport(ctx context.Context, lessonIDs []int64) error {
 	return c.do(ctx, http.MethodPost, "/api/sport/sign/sync", 0, lessonIDs, nil)
 }
 
-// ChallengeRequest is CreateChallengeRequest; Kind is always CONNECT here.
+const (
+	AgentClientID  = "itmo-widgets-agent"
+	RefreshGrantID = "itmo:refresh:student-personal-cabinet"
+)
+
+// GrantRequest leaves Required unset to use the registered default.
+type GrantRequest struct {
+	ID       string `json:"id"`
+	Required bool   `json:"required,omitempty"`
+}
+
+// ChallengeRequest uses protocol 2. Sending scopes as well as grants is not valid.
 type ChallengeRequest struct {
-	Kind          string   `json:"kind"`
-	Client        string   `json:"client"`
-	KeyCommitment string   `json:"keyCommitment"`
-	Name          string   `json:"name"`
-	Version       string   `json:"version,omitempty"`
-	Platform      string   `json:"platform,omitempty"`
-	Scopes        []string `json:"scopes,omitempty"`
+	Kind          string         `json:"kind"`
+	ClientID      string         `json:"clientId"`
+	KeyCommitment string         `json:"keyCommitment"`
+	Name          string         `json:"name"`
+	Version       string         `json:"version,omitempty"`
+	Platform      string         `json:"platform,omitempty"`
+	Grants        []GrantRequest `json:"grants"`
 }
 
 // Challenge is CreatedChallenge. ClaimSecret proves the claim and is never shown.
@@ -199,16 +222,21 @@ func (c *Client) CreatePairing(ctx context.Context, req ChallengeRequest) (Chall
 }
 
 // RenewPairing posts POST /api/client/pair/renew (connection token) for kind RENEW.
-func (c *Client) RenewPairing(ctx context.Context, keyCommitment string) (Challenge, error) {
+func (c *Client) RenewPairing(ctx context.Context, keyCommitment string, grants []GrantRequest) (Challenge, error) {
 	var out Challenge
-	return out, c.do(ctx, http.MethodPost, "/api/client/pair/renew", 0, map[string]string{"keyCommitment": keyCommitment}, &out)
+	body := struct {
+		KeyCommitment string         `json:"keyCommitment"`
+		Grants        []GrantRequest `json:"grants"`
+	}{keyCommitment, grants}
+	return out, c.do(ctx, http.MethodPost, "/api/client/pair/renew", 0, body, &out)
 }
 
 // Claim is PairingClaimResponse: Status PENDING or OPENED until the phone approves, then CLAIMED once.
 type Claim struct {
-	Status       string `json:"status"`
-	Token        string `json:"token"`
-	SealedBundle string `json:"sealedBundle"`
+	Status       string     `json:"status"`
+	Token        string     `json:"token"`
+	SealedBundle string     `json:"sealedBundle"`
+	Connection   Connection `json:"connection"`
 }
 
 // ClaimPairing posts POST /api/pair/challenges/{id}/claim (anonymous) with the claim secret.

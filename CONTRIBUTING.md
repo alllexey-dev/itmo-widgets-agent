@@ -94,6 +94,10 @@ another agent runs with this directory and `run` exits. Closing the listener rem
   the ITMO.Widgets session hand-off design: `info` ends with `0x00 || s` and the link fragment starts with `v1.`,
   which the contract's summary leaves out. `internal/pair/pair_test.go` holds an independent sender that must keep
   passing.
+- Both QR operations now ask for protocol 2 with `grants`. Only CONNECT requests the Widgets features.
+  The only ITMO item the agent keeps is the required My ITMO refresh item. Before a first refresh, the
+  account, connection, client id, grant and session must match the server's view. The QR fragment is still
+  `v1.`; the payload version and the link format are separate. No SSO or persistent pairing key.
 - The phone picks the label of the agent's ITMO.ID session (`/activity` on id.itmo.ru) from the challenge's
   `platform` and its own «Выглядеть как обычный браузер» switch. The agent never signs in to ITMO.ID itself, so it
   has no label setting of its own; its User-Agent on refresh does not change the label.
