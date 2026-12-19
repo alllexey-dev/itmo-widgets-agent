@@ -99,14 +99,27 @@ func (e *Executor) Handle(ctx context.Context, queue string, payload json.RawMes
 			}
 			loaded = true
 		}
-		if slices.ContainsFunc(chosen, func(c itmo.ChosenLesson) bool { return c.ID == l.ID }) {
+		already := slices.ContainsFunc(chosen, func(c itmo.ChosenLesson) bool { return c.ID == l.ID })
+		var outcome itmo.Outcome
+		var err error
+		if !already {
+			outcome, err = e.ITMO.SignIn(ctx, l.ID)
+			if outcome == itmo.Rejected {
+				already, err = e.ITMO.BookedAfterRejection(ctx, l.ID, err)
+				if err != nil {
+					outcome = itmo.RetryLater
+				} else if already {
+					chosen = append(chosen, itmo.ChosenLesson{ID: l.ID, End: end})
+				}
+			}
+		}
+		if already {
 			log.Info("already booked, reporting satisfied")
 			e.record(queue, l.ID, start, "ALREADY_BOOKED")
 			e.report(ctx, log, queue, l.ID, "mark-satisfied")
 			changed = true
 			continue
 		}
-		outcome, err := e.ITMO.SignIn(ctx, l.ID)
 		log.Info("sport sign-up", "outcome", outcome.String())
 		e.record(queue, l.ID, start, outcome.String())
 		label := fmt.Sprintf("%s, %s", section, start.In(moscow).Format("02.01 15:04"))

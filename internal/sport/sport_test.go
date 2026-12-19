@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/alllexey-dev/itmo-widgets-agent/internal/backend"
+	"github.com/alllexey-dev/itmo-widgets-agent/internal/budget"
 	"github.com/alllexey-dev/itmo-widgets-agent/internal/fake"
 	"github.com/alllexey-dev/itmo-widgets-agent/internal/itmo"
 	"github.com/alllexey-dev/itmo-widgets-agent/internal/notify"
@@ -69,9 +70,10 @@ func TestHandle(t *testing.T) {
 			signStatus: 502, signBody: "bad gateway", wantSignIns: []int64{9001},
 		},
 		{
-			name: "refusal envelope on a non-2xx status is retried later", queue: "free",
+			name: "HTTP 400 code 137 is a refusal", queue: "free",
 			entries: "[" + fake.FreeEntry(9001, "WAITING", false) + "]", lessons: []string{fake.Lesson(9001, start, end)},
 			signStatus: 400, signBody: `{"error_code":137,"error_message":"[cannot enroll]"}`, wantSignIns: []int64{9001},
+			wantReports: []string{"free/9001/cancel"}, wantNotes: 1,
 		},
 		{
 			name: "already booked only reports satisfied", queue: "free",
@@ -144,6 +146,104 @@ func TestHandle(t *testing.T) {
 			}
 			if (len(syncs) == 1 && slices.Contains(syncs[0], 9001)) != tt.wantSync {
 				t.Errorf("syncs %v, want sync %v", syncs, tt.wantSync)
+			}
+		})
+	}
+}
+
+// The first /chosen is empty. Only a fresh GET after the sign-up sees the other device or a failed check.
+type recheckTransport struct {
+	chosen int
+	answer string
+}
+
+func (tr *recheckTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.URL.Path == "/api/sport/sign/chosen" {
+		tr.chosen++
+		if tr.chosen > 1 {
+			if tr.answer == "" {
+				return nil, errors.New("offline")
+			}
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(tr.answer)), Header: make(http.Header)}, nil
+		}
+	}
+	return http.DefaultTransport.RoundTrip(req)
+}
+
+func TestRefusalRecheck(t *testing.T) {
+	const (
+		rejected  = `{"error_code":137,"error_message":"нельзя записать студента: Занятие в прошлом"}`
+		duplicate = `{"error_code":137,"error_message":"нельзя записать студента: Выбрано 1 занятие в этот день, Есть запись на занятия в это время"}`
+		full      = `{"error_code":137,"error_message":"` + itmo.NoCapacityMessage + `"}`
+		booked    = `{"result":[{"lesson_groups":[{"lessons":[{"id":9001,"date_end":"2026-10-07T11:30:00+03:00"}]}]}]}`
+		empty     = `{"result":[]}`
+	)
+	for _, tt := range []struct {
+		name          string
+		status        int
+		body, again   string
+		limit, checks int
+		outcome       string
+		report        string
+	}{
+		{"other device", 400, duplicate, booked, 3, 2, "ALREADY_BOOKED", "mark-satisfied"},
+		{"other device legacy", 200, rejected, booked, 3, 2, "ALREADY_BOOKED", "mark-satisfied"},
+		{"clear refusal", 400, rejected, empty, 3, 2, "REJECTED", "cancel"},
+		{"offline", 400, rejected, "", 3, 2, "RETRY_LATER", ""},
+		{"budget exhausted", 400, rejected, empty, 2, 1, "RETRY_LATER", ""},
+		{"already booked message", 400, duplicate, empty, 3, 2, "RETRY_LATER", ""},
+		{"direct duplicate", 400, `{"error_code":137,"error_message":"Вы уже записаны на это занятие"}`, empty, 3, 2, "RETRY_LATER", ""},
+		{"missing reason", 400, `{"error_code":137,"error_message":null}`, empty, 3, 2, "RETRY_LATER", ""},
+		{"contradictory chosen", 400, rejected, `{"result":[{"lesson_groups":[{"has_future_lessons":true,"lessons":[]}]}]}`, 3, 2, "RETRY_LATER", ""},
+		{"null chosen", 400, rejected, `{"result":null}`, 3, 2, "RETRY_LATER", ""},
+		{"missing groups", 400, rejected, `{"result":[{}]}`, 3, 2, "RETRY_LATER", ""},
+		{"missing lessons", 400, rejected, `{"result":[{"lesson_groups":[{}]}]}`, 3, 2, "RETRY_LATER", ""},
+		{"missing lesson id", 400, rejected, `{"result":[{"lesson_groups":[{"lessons":[{}]}]}]}`, 3, 2, "RETRY_LATER", ""},
+		{"weekday only", 400, rejected, `{"result":[{"lesson_groups":[{"weekdays":[{"id":9001}],"lessons":[]}]}]}`, 3, 2, "RETRY_LATER", ""},
+		{"bare capacity", 200, full, "", 3, 1, "NO_CAPACITY", ""},
+		{"access", 200, `{"error_code":401}`, "", 3, 1, "RETRY_LATER", ""},
+		{"missing answer", 200, `{"error_code":0,"result":null}`, "", 3, 1, "RETRY_LATER", ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			b, f, n := fake.NewBackend(t), fake.NewITMO(t), fake.NewNtfy(t)
+			b.Entries["free"] = "[" + fake.FreeEntry(9001, "WAITING", false) + "]"
+			f.SignStatus, f.SignBody = tt.status, tt.body
+			now := func() time.Time { return fake.Now }
+			tr := &recheckTransport{answer: tt.again}
+			client := &itmo.Client{HTTP: &http.Client{Transport: budget.New(tr, tt.limit, time.Hour, now)}, BaseURL: f.Srv.URL, TokenURL: f.TokenURL(), Now: now}
+			client.SetSession(&state.Session{AccessToken: "SECRET-ACCESS-0", AccessExpiresAt: fake.Now.Add(time.Hour)})
+			var history []string
+			var logs strings.Builder
+			e := &sport.Executor{
+				Backend: &backend.Client{BaseURL: b.Srv.URL, Token: fake.AgentToken, HTTP: &http.Client{}},
+				ITMO:    client, Notify: &notify.Ntfy{URL: n.Srv.URL, HTTP: &http.Client{}},
+				Record: func(a state.SportAttempt) { history = append(history, a.Outcome) },
+				Now:    now, Log: slog.New(slog.NewTextHandler(&logs, nil)),
+			}
+			if err := e.Handle(t.Context(), "free", fake.Payload(fake.Lesson(9001, start, end))); err != nil {
+				t.Fatal(err)
+			}
+			reports, syncs, _ := b.Calls()
+			signs, _ := f.Snapshot()
+			var want []string
+			if tt.report != "" {
+				want = []string{"free/9001/" + tt.report}
+			}
+			if !slices.Equal(history, []string{tt.outcome}) || !slices.Equal(reports, want) || tr.chosen != tt.checks || !slices.Equal(signs, []int64{9001}) {
+				t.Errorf("history %v reports %v chosen %d signs %v", history, reports, tr.chosen, signs)
+			}
+			wantNotes, wantSyncs := 0, 0
+			switch tt.report {
+			case "cancel":
+				wantNotes = 1
+			case "mark-satisfied":
+				wantSyncs = 1
+			}
+			if len(n.All()) != wantNotes || len(syncs) != wantSyncs || wantSyncs == 1 && !slices.Contains(syncs[0], 9001) {
+				t.Errorf("notes %d syncs %v", len(n.All()), syncs)
+			}
+			if strings.Contains(logs.String(), "нельзя записать") {
+				t.Fatal("server message logged")
 			}
 		})
 	}

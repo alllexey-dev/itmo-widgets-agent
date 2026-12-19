@@ -7,6 +7,10 @@
   without the beta grant still gets 403 and the agent retries hourly. The log line for that 403 now says agents are
   turned off on the server.
 
+- Sport: recognise HTTP 400 with code 137 and legacy 2xx refusals. A lack of places alone keeps the queue
+  entry. Access errors and malformed success bodies no longer decide a booking. On other refusals, recheck
+  the chosen lessons before cancelling: another device may have booked the lesson in the meantime.
+
 ## 0.2.1
 
 - Pairing no longer shows a code to compare: once the phone opens the link, `pair` and `renew` say to confirm there

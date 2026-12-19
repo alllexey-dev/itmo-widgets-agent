@@ -21,7 +21,18 @@ func TestClassify(t *testing.T) {
 	}{
 		{"success", nil, itmo.SignedIn},
 		{"no capacity with context", &itmo.APIError{Status: 200, Code: 137, Message: long}, itmo.NoCapacity},
-		{"bare capacity message is a refusal", &itmo.APIError{Status: 200, Code: 137, Message: itmo.NoCapacityMessage}, itmo.Rejected},
+		{"bare capacity", &itmo.APIError{Status: 200, Code: 137, Message: itmo.NoCapacityMessage}, itmo.NoCapacity},
+		{"400 capacity", &itmo.APIError{Status: 400, Code: 137, Message: itmo.NoCapacityMessage}, itmo.NoCapacity},
+		{"400 capacity with context", &itmo.APIError{Status: 400, Code: 137, Message: long}, itmo.NoCapacity},
+		{"400 another refusal", &itmo.APIError{Status: 400, Code: 137, Message: "daily limit"}, itmo.Rejected},
+		{"400 refusal without text", &itmo.APIError{Status: 400, Code: 137}, itmo.Rejected},
+		{"capacity followed by limit", &itmo.APIError{Status: 200, Code: 137, Message: itmo.NoCapacityMessage + "  , Выбрано 1 занятие в этот день"}, itmo.Rejected},
+		{"limit then capacity", &itmo.APIError{Status: 400, Code: 137, Message: "нельзя записать студента: лимит, нет свободных мест на занятии"}, itmo.Rejected},
+		{"capacity on server error", &itmo.APIError{Status: 500, Code: 137, Message: itmo.NoCapacityMessage}, itmo.RetryLater},
+		{"session", &itmo.APIError{Status: 200, Code: 401}, itmo.RetryLater},
+		{"access", &itmo.APIError{Status: 201, Code: 403}, itmo.RetryLater},
+		{"missing", &itmo.APIError{Status: 200, Code: 404}, itmo.RetryLater},
+		{"invalid error", &itmo.APIError{Status: 200}, itmo.RetryLater},
 		{"other refusal", &itmo.APIError{Status: 200, Code: 137, Message: "[cannot enroll student: [daily limit]]"}, itmo.Rejected},
 		{"envelope on non-2xx", &itmo.APIError{Status: 400, Code: 100}, itmo.RetryLater},
 		{"http error", &itmo.HTTPError{Status: 502}, itmo.RetryLater},
@@ -32,6 +43,38 @@ func TestClassify(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			if got := itmo.Classify(tt.err); got != tt.want {
 				t.Fatalf("got %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestSignInAnswers(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		status int
+		body   string
+		want   itmo.Outcome
+	}{
+		{"enrolled", 200, `{"error_code":0,"result":[9001]}`, itmo.SignedIn},
+		{"empty list", 200, `{"result":[]}`, itmo.SignedIn},
+		{"null", 200, `{"error_code":0,"result":null}`, itmo.RetryLater},
+		{"missing", 200, `{"error_code":0}`, itmo.RetryLater},
+		{"malformed", 200, "<html>", itmo.RetryLater},
+		{"wrong shape", 200, `{"result":{}}`, itmo.RetryLater},
+		{"null id", 200, `{"result":[null]}`, itmo.RetryLater},
+		{"legacy refusal", 400, `{"code":137,"message":"` + itmo.NoCapacityMessage + `"}`, itmo.NoCapacity},
+		{"quoted code", 400, `{"error_code":"137","error_message":"` + itmo.NoCapacityMessage + `"}`, itmo.NoCapacity},
+		{"access", 200, `{"error_code":403,"result":null}`, itmo.RetryLater},
+		{"access on 400", 400, `{"error_code":94}`, itmo.RetryLater},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := fake.NewITMO(t)
+			f.SignStatus, f.SignBody = tt.status, tt.body
+			c := newClient(f)
+			c.SetSession(&state.Session{RefreshToken: "R0"})
+			got, err := c.SignIn(t.Context(), 9001)
+			if got != tt.want || (err == nil) != (got == itmo.SignedIn) {
+				t.Fatalf("got %v (err %T), want %v", got, err, tt.want)
 			}
 		})
 	}
