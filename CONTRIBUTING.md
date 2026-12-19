@@ -36,7 +36,7 @@ done
 docker build -t itmo-widgets-agent:dev .
 ```
 
-Tests never reach the network: Backend, ITMO.ID, My ITMO and ntfy are `httptest` fakes in `internal/fake`, and the
+Tests never reach the network: Backend, ITMO.ID and My ITMO are `httptest` fakes in `internal/fake`, and the
 clock is injected.
 
 ## Layout
@@ -52,7 +52,6 @@ clock is injected.
 | `internal/pair` | pairing (`CONNECT`, `RENEW`): HPKE key, commitment, QR and link, claim, bundle checks |
 | `internal/state` | `agent-token` (the `iwc_` connection token), `session.json` (own ITMO session with `sid` and its end), `state.json`; atomic writes, mode 0600 |
 | `internal/budget` | per-host request ceiling in the HTTP transport (60 per hour to ITMO) |
-| `internal/notify` | ntfy notifications |
 | `internal/config` | environment and `agent.env` |
 | `internal/tui` | the terminal screen: pairing and status, plain ANSI over `golang.org/x/term` |
 | `internal/redact` | masks token-like strings in every log line |
@@ -97,6 +96,21 @@ another agent runs with this directory and `run` exits. Closing the listener rem
 - The phone picks the label of the agent's ITMO.ID session (`/activity` on id.itmo.ru) from the challenge's
   `platform` and its own «Выглядеть как обычный браузер» switch. The agent never signs in to ITMO.ID itself, so it
   has no label setting of its own; its User-Agent on refresh does not change the label.
+
+## Sport refusals
+
+Deploy [Backend #100](https://github.com/alllexey-dev/itmo-widgets-backend/pull/100) before releasing this agent.
+Both the Kotlin and Go backends use the event ID `sport-<auto|free>:<entryId>:<attempt>` and send one lesson
+per reservation. Match it to `entry/my`: same queue, entry, attempt and lesson (`realLessonId` for auto);
+check the event expiry, lesson end and 15-minute window from `lastNotifiedAt`. The current status must be
+`NOTIFIED` or `GAVE_UP_NOTIFYING` at the entry's own last attempt. Never infer the maximum from a release.
+
+After a confirmed refusal and a fresh negative `/chosen` check, send only the event ID and lesson ID to
+`POST /api/client/sport/attempts/rejected` as `{"attempt":"sport-free:11:1","lessonId":9001}`.
+A successful empty acknowledgement can also mean the reservation is obsolete. Do not retry the sign-up
+or fall back to a lesson-wide cancel on 403 (including an older server), 404, timeout or lost acknowledgement.
+Only Backend can notify about a committed cancellation. The agent no longer sends notifications
+to third parties. On an older server consume the cursor of a friendship event without storing its ID or payload.
 
 ## The ITMO client exception
 

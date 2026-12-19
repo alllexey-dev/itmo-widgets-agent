@@ -33,7 +33,7 @@ type Flow struct {
 	Origin  string
 	Name    string
 	Version string
-	// Scopes asked for at CONNECT; none means the agent's defaults.
+	// Scopes requested at CONNECT; nil keeps the defaults, an explicit empty list disables pairing.
 	Scopes []string
 	View   View
 	Log    *slog.Logger
@@ -43,6 +43,9 @@ type Flow struct {
 
 // Pair connects this agent (CONNECT) or, with renew, gets a new ITMO session for its connection (RENEW).
 func (f *Flow) Pair(ctx context.Context, renew bool) error {
+	if !renew && f.Scopes != nil && len(f.Scopes) == 0 {
+		return errors.New("в IW_FEATURES нет действующих функций, для записи на физкультуру укажите sport")
+	}
 	t, err := NewTarget()
 	if err != nil {
 		return err

@@ -12,9 +12,9 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/alllexey-dev/itmo-widgets-agent/internal/state"
 )
@@ -23,8 +23,10 @@ const (
 	DefaultTokenURL = "https://id.itmo.ru/auth/realms/itmo/protocol/openid-connect/token"
 	DefaultBaseURL  = "https://my.itmo.ru"
 	clientID        = "student-personal-cabinet"
-	// NoCapacityMessage is MyITMO's legacy "no free places" refusal; the server appends student and lesson context.
-	NoCapacityMessage = "нельзя записать студента: нет свободных мест на занятии"
+	refusalPrefix   = "нельзя записать студента: "
+	noPlaces        = "нет свободных мест на занятии"
+	// NoCapacityMessage is the bare refusal; older servers append student and lesson context.
+	NoCapacityMessage = refusalPrefix + noPlaces
 	accessSkew        = 30 * time.Second
 	maxBody           = 4 << 20
 )
@@ -34,6 +36,8 @@ var (
 	// answering 401 after a refresh. Never retried.
 	ErrSessionClosed = errors.New("ITMO session closed")
 	ErrNoSession     = errors.New("no ITMO session")
+	errMalformed     = errors.New("MyITMO answer is malformed")
+	errUnconfirmed   = errors.New("sport refusal could not be confirmed")
 )
 
 // APIError is MyITMO's error envelope (error_code or code not 0), which may come with any HTTP status.
@@ -161,8 +165,17 @@ type ChosenLesson struct {
 
 // Chosen reads GET /api/sport/sign/chosen: result[].lesson_groups[].lessons[].
 func (c *Client) Chosen(ctx context.Context) ([]ChosenLesson, error) {
+	return c.chosen(ctx, 0)
+}
+
+// A rejection needs positive evidence or a complete negative answer. A weekday slot is not a dated booking.
+func (c *Client) chosen(ctx context.Context, verifyID int64) ([]ChosenLesson, error) {
 	var result []struct {
 		LessonGroups []struct {
+			HasFutureLessons bool `json:"has_future_lessons"`
+			Weekdays         []struct {
+				ID int64 `json:"id"`
+			} `json:"weekdays"`
 			Lessons []struct {
 				ID      int64  `json:"id"`
 				DateEnd string `json:"date_end"`
@@ -174,8 +187,24 @@ func (c *Client) Chosen(ctx context.Context) ([]ChosenLesson, error) {
 	}
 	var out []ChosenLesson
 	for _, section := range result {
+		if verifyID != 0 && section.LessonGroups == nil {
+			return nil, errUnconfirmed
+		}
 		for _, group := range section.LessonGroups {
+			if verifyID != 0 {
+				if group.Lessons == nil || group.HasFutureLessons && len(group.Lessons) == 0 {
+					return nil, errUnconfirmed
+				}
+				for _, slot := range group.Weekdays {
+					if slot.ID <= 0 || slot.ID == verifyID {
+						return nil, errUnconfirmed
+					}
+				}
+			}
 			for _, l := range group.Lessons {
+				if verifyID != 0 && l.ID <= 0 {
+					return nil, errUnconfirmed
+				}
 				end, _ := time.Parse(time.RFC3339, l.DateEnd)
 				out = append(out, ChosenLesson{ID: l.ID, End: end})
 			}
@@ -184,7 +213,35 @@ func (c *Client) Chosen(ctx context.Context) ([]ChosenLesson, error) {
 	return out, nil
 }
 
-// Outcome of a sign-up, mapped like the app's SportSignOutcome.
+// BookedAfterRejection rechecks /chosen after another device may have won the race. A true result
+// confirms the booking. An inconclusive response must never turn into a queue cancellation.
+func (c *Client) BookedAfterRejection(ctx context.Context, lessonID int64, refusal error) (bool, error) {
+	var api *APIError
+	if lessonID <= 0 || !errors.As(refusal, &api) || Classify(refusal) != Rejected {
+		return false, errUnconfirmed
+	}
+	chosen, err := c.chosen(ctx, lessonID)
+	if err != nil {
+		return false, err
+	}
+	for _, l := range chosen {
+		if l.ID == lessonID {
+			return true, nil
+		}
+	}
+	// Unlike the phone's personal calendar, /chosen can miss a booking. An explicit conflict
+	// with an existing booking makes a negative result inconclusive. Never log the wire text.
+	message := strings.ToLower(strings.Join(strings.Fields(api.Message), " "))
+	if message == "" || message == strings.TrimSpace(refusalPrefix) ||
+		strings.Contains(message, "есть запись") || strings.Contains(message, "уже запис") ||
+		strings.Contains(message, "запись уже") || strings.Contains(message, "already booked") ||
+		strings.Contains(message, "already enrolled") || strings.Contains(message, "already signed up") {
+		return false, errUnconfirmed
+	}
+	return false, nil
+}
+
+// Outcome of a sign-up, mapped like MyItmoApi's SportSignResult.
 type Outcome int
 
 const (
@@ -201,21 +258,37 @@ func (o Outcome) String() string {
 // SignIn posts POST /api/sport/sign/schedule/lessons [id]. The error is returned too, so callers can tell a closed
 // session from other retriable failures.
 func (c *Client) SignIn(ctx context.Context, lessonID int64) (Outcome, error) {
-	err := c.call(ctx, http.MethodPost, "/api/sport/sign/schedule/lessons", []int64{lessonID}, nil)
+	// Like SportApi.signInLessons, expect a non-null List<Long>. A malformed 2xx is not a booking.
+	var ids []json.Number
+	err := c.call(ctx, http.MethodPost, "/api/sport/sign/schedule/lessons", []int64{lessonID}, &ids)
+	if err == nil {
+		for _, id := range ids {
+			if _, parseErr := id.Int64(); parseErr != nil {
+				return RetryLater, errMalformed
+			}
+		}
+	}
 	return Classify(err), err
 }
 
-// Classify: only MyITMO's own refusal on a 2xx answer decides about the lesson; anything else is retried later.
+// Classify mirrors SportSignResult: HTTP 400 with code 137 and legacy 2xx refusals decide about
+// the lesson. Session and access errors say nothing about it.
 func Classify(err error) Outcome {
 	if err == nil {
 		return SignedIn
 	}
 	var api *APIError
-	if !errors.As(err, &api) || api.Status/100 != 2 {
+	if !errors.As(err, &api) || api == nil || api.Code == 0 || api.Code == 401 || api.Code == 403 || api.Code == 404 {
 		return RetryLater
 	}
-	rest := strings.ReplaceAll(api.Message, NoCapacityMessage, "")
-	if strings.Contains(api.Message, NoCapacityMessage) && utf8.RuneCountInString(rest) > 20 {
+	if api.Status/100 != 2 && !(api.Status == http.StatusBadRequest && api.Code == 137) {
+		return RetryLater
+	}
+	// A comma immediately after the capacity reason starts another reason. A comma inside
+	// a legacy context such as "(student ..., lesson ...)" does not.
+	_, reasons, _ := strings.Cut(api.Message, refusalPrefix)
+	tail, full := strings.CutPrefix(strings.TrimSpace(reasons), noPlaces)
+	if full && !strings.HasPrefix(strings.TrimSpace(tail), ",") {
 		return NoCapacity
 	}
 	return Rejected
@@ -235,8 +308,8 @@ func (c *Client) call(ctx context.Context, method, path string, in, out any) err
 		if err != nil {
 			return err
 		}
-		if code, msg := env.code(); code != 0 {
-			return &APIError{Status: status, Code: code, Message: msg}
+		if err := env.apiError(status); err != nil {
+			return err
 		}
 		if status == http.StatusUnauthorized {
 			if attempt == 0 {
@@ -248,37 +321,42 @@ func (c *Client) call(ctx context.Context, method, path string, in, out any) err
 		if status/100 != 2 {
 			return &HTTPError{status}
 		}
-		if out == nil {
-			return nil
-		}
-		if env == nil || json.Unmarshal(env.Result, out) != nil {
-			return errors.New("MyITMO answer is malformed")
+		if env == nil || bytes.Equal(env.Result, []byte("null")) || json.Unmarshal(env.Result, out) != nil {
+			return errMalformed
 		}
 		return nil
 	}
 }
 
 type envelope struct {
-	ErrorCode    *int            `json:"error_code"`
+	ErrorCode    *json.Number    `json:"error_code"`
 	ErrorMessage any             `json:"error_message"`
-	Code         *int            `json:"code"`
+	Code         *json.Number    `json:"code"`
 	Message      any             `json:"message"`
 	Result       json.RawMessage `json:"result"`
 }
 
-func (e *envelope) code() (int, string) {
+// ItmoTransport checks the standard envelope before the legacy one. Both may quote an integer.
+func (e *envelope) apiError(status int) error {
 	if e == nil {
-		return 0, ""
+		return nil
 	}
-	if e.ErrorCode != nil {
-		msg, _ := e.ErrorMessage.(string)
-		return *e.ErrorCode, msg
+	number, message := e.ErrorCode, e.ErrorMessage
+	if number == nil {
+		number, message = e.Code, e.Message
 	}
-	if e.Code != nil {
-		msg, _ := e.Message.(string)
-		return *e.Code, msg
+	if number == nil {
+		return nil
 	}
-	return 0, ""
+	code, err := strconv.ParseInt(number.String(), 10, 32)
+	if err != nil {
+		return errMalformed
+	}
+	if code == 0 {
+		return nil
+	}
+	text, _ := message.(string)
+	return &APIError{Status: status, Code: int(code), Message: text}
 }
 
 func (c *Client) request(ctx context.Context, method, path string, in any) (int, *envelope, error) {

@@ -10,7 +10,6 @@ services:
     mem_limit: 32m
     environment:
       IW_AGENT_NAME: nas
-      # IW_NOTIFY_NTFY_URL: https://ntfy.sh/your-long-random-topic
     volumes:
       - agent-data:/data
 

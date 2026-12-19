@@ -7,6 +7,16 @@
   without the beta grant still gets 403 and the agent retries hourly. The log line for that 403 now says agents are
   turned off on the server.
 
+- Sport: recognise HTTP 400 with code 137 and legacy 2xx refusals. A lack of places alone keeps the queue
+  entry. Access errors and malformed success bodies no longer decide a booking. On other refusals, recheck
+  the chosen lessons before reporting: another device may have booked the lesson in the meantime.
+- Report a confirmed refusal only for the current agent attempt. Requires
+  [Backend #100](https://github.com/alllexey-dev/itmo-widgets-backend/pull/100) first. On older servers
+  or a failed report, never fall back to cancelling by lesson. Backend notifies the phone after a
+  committed cancellation.
+- Remove ntfy and the friends feature. No new pairing asks for `friends:read`. Existing configurations
+  may still contain the retired settings. A friends-only installation does not silently enable sport.
+
 ## 0.2.1
 
 - Pairing no longer shows a code to compare: once the phone opens the link, `pair` and `renew` say to confirm there

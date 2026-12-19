@@ -146,11 +146,15 @@ func (c *Client) Events(ctx context.Context, after int64, wait int, itmo string)
 
 // Entry is a sport queue entry from entry/my; free entries match lessonId, auto entries realLessonId.
 type Entry struct {
-	Type         string `json:"type"`
-	LessonID     *int64 `json:"lessonId"`
-	RealLessonID *int64 `json:"realLessonId"`
-	Status       string `json:"status"`
-	IsCancelled  bool   `json:"isCancelled"`
+	ID                      int64  `json:"id"`
+	NotificationAttempts    int    `json:"notificationAttempts"`
+	MaxNotificationAttempts int    `json:"maxNotificationAttempts"`
+	LastNotifiedAt          string `json:"lastNotifiedAt"`
+	Type                    string `json:"type"`
+	LessonID                *int64 `json:"lessonId"`
+	RealLessonID            *int64 `json:"realLessonId"`
+	Status                  string `json:"status"`
+	IsCancelled             *bool  `json:"isCancelled"`
 }
 
 // Entries reads GET /api/sport/{queue}-sign/entry/my; queue is "free" or "auto".
@@ -159,10 +163,31 @@ func (c *Client) Entries(ctx context.Context, queue string) ([]Entry, error) {
 	return out, c.do(ctx, http.MethodGet, "/api/sport/"+queue+"-sign/entry/my", 0, nil, &out)
 }
 
-// Report posts POST /api/sport/{queue}-sign/lesson/{id}/{action}; action is "mark-satisfied" or "cancel".
-func (c *Client) Report(ctx context.Context, queue string, lessonID int64, action string) error {
-	path := fmt.Sprintf("/api/sport/%s-sign/lesson/%d/%s", queue, lessonID, action)
+// MarkSatisfied is the existing lesson-wide success report.
+func (c *Client) MarkSatisfied(ctx context.Context, queue string, lessonID int64) error {
+	path := fmt.Sprintf("/api/sport/%s-sign/lesson/%d/mark-satisfied", queue, lessonID)
 	return c.do(ctx, http.MethodPost, path, 0, nil, nil)
+}
+
+// ReportRejection reports only the event's attempt and lesson. A successful
+// acknowledgement can be a no-op, never proof that the entry was cancelled.
+func (c *Client) ReportRejection(ctx context.Context, attempt string, lessonID int64) error {
+	req := struct {
+		Attempt  string `json:"attempt"`
+		LessonID int64  `json:"lessonId"`
+	}{attempt, lessonID}
+	// Never replay the POST at a different endpoint, even on a legacy server.
+	client, httpClient := *c, *c.HTTP
+	httpClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	client.HTTP = &httpClient
+	var ack map[string]json.RawMessage
+	if err := client.do(ctx, http.MethodPost, "/api/client/sport/attempts/rejected", 0, req, &ack); err != nil {
+		return err
+	}
+	if ack == nil || len(ack) != 0 {
+		return errors.New("unexpected agent report acknowledgement")
+	}
+	return nil
 }
 
 // SyncSport posts the future confirmed lesson ids as a bare array to POST /api/sport/sign/sync.
