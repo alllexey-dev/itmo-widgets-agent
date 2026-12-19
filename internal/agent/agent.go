@@ -151,6 +151,9 @@ func (a *Agent) Run(ctx context.Context) error {
 	}()
 	var backoff time.Duration
 	for ctx.Err() == nil {
+		if err := a.checkPairing(); err != nil {
+			return err
+		}
 		a.checkSession(ctx)
 		if a.watching != nil {
 			a.updateWatch(ctx, false)
@@ -158,6 +161,11 @@ func (a *Agent) Run(ctx context.Context) error {
 		page, err := a.Backend.Events(ctx, a.st.Cursor, pollWait, a.itmoState())
 		if ctx.Err() != nil {
 			break
+		}
+		// A second process can unpair and pair again while this poll waits.
+		// Neither its events nor its 401 may touch the replacement's files.
+		if changed := a.checkPairing(); changed != nil {
+			return changed
 		}
 		if err != nil {
 			if pause, stop := a.pollFailed(ctx, err, &backoff); stop != nil {
@@ -171,6 +179,9 @@ func (a *Agent) Run(ctx context.Context) error {
 		a.st.LastPollAt, a.st.LastError = a.Now(), ""
 		if page.Gap {
 			a.Log.Warn("event gap: older events were dropped; sport entries are rechecked per event")
+		}
+		if len(page.Events) != 0 {
+			a.loadSession()
 		}
 		for _, ev := range page.Events {
 			if ctx.Err() != nil {
@@ -242,6 +253,9 @@ func (a *Agent) pollFailed(ctx context.Context, err error, backoff *time.Duratio
 		if lerr := a.endSession(lctx); lerr != nil {
 			a.Log.Warn("ending the ITMO session failed; the phone ends it", "err", lerr)
 		}
+		if changed := a.checkPairing(); changed != nil {
+			return 0, changed
+		}
 		if werr := a.Files.Wipe(); werr != nil {
 			a.Log.Error("wiping token and session failed", "err", werr)
 		}
@@ -268,6 +282,18 @@ func (a *Agent) discardSession() {
 	a.sessionOK, a.loadedMtime = false, 0
 }
 
+func (a *Agent) checkPairing() error {
+	token, err := a.Files.Token()
+	if err == nil && token == a.Backend.Token {
+		return nil
+	}
+	a.discardSession()
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("токен агента не читается: %w", err)
+	}
+	return errors.New("подключение изменилось, перезапустите агент")
+}
+
 // Jitter spreads a pause over [d/2, d], so many agents do not reconnect in step after an outage.
 func Jitter(d time.Duration) time.Duration {
 	return d/2 + rand.N(d/2+1)
@@ -281,37 +307,48 @@ func NextBackoff(d time.Duration) time.Duration {
 	return min(2*d, maxBackoff)
 }
 
-// checkSession loads a new or changed session file, keeps a closed one closed until the file changes, and refreshes
-// the token at least daily.
-func (a *Agent) checkSession(ctx context.Context) {
-	mtime, exists := a.Files.SessionMtime()
+func sessionClosed(st state.State, s state.Session, mtime int64) bool {
+	return st.SessionClosedMtime != 0 && mtime == st.SessionClosedMtime &&
+		(st.SessionClosedBinding == "" || st.SessionClosedBinding == watchBinding(&s))
+}
+
+func (a *Agent) sameSession(s state.Session, mtime int64) bool {
+	active := a.ITMO.Session()
+	return active != nil && mtime == a.loadedMtime && active.Isu == s.Isu && active.Sid == s.Sid && active.RefreshToken == s.RefreshToken
+}
+
+// Read the identity and timestamp from the same descriptor. A new login can
+// have exactly the old mtime, especially on a network volume.
+func (a *Agent) loadSession() {
+	s, mtime, exists, err := a.Files.Session()
 	switch {
+	case err != nil:
+		a.Log.Warn("ITMO session file unreadable", "err", err)
+		a.discardSession()
 	case !exists:
 		if a.sessionOK || a.loadedMtime != 0 {
 			a.Log.Info("no ITMO session file")
 		}
 		a.discardSession()
-		return
-	case a.st.SessionClosedMtime != 0 && mtime == a.st.SessionClosedMtime:
-		a.sessionOK = false
-		return
-	case mtime != a.loadedMtime:
-		s, m, ok, err := a.Files.Session()
-		a.loadedMtime = mtime
-		if err != nil || !ok {
-			a.Log.Warn("ITMO session file unreadable", "err", err)
-			a.sessionOK = false
-			return
+	case sessionClosed(a.st, s, mtime):
+		a.discardSession()
+	case !a.sameSession(s, mtime):
+		if a.watching != nil && a.watching.binding != watchBinding(&s) {
+			a.stopWatch(false)
 		}
-		a.loadedMtime = m
+		a.loadedMtime = mtime
 		if a.st.SessionClosedMtime != 0 {
-			a.st.SessionClosedMtime = 0
+			a.st.SessionClosedMtime, a.st.SessionClosedBinding = 0, ""
 			a.saveState()
 			a.Log.Info("new ITMO session file, resuming")
 		}
 		a.ITMO.SetSession(&s)
 		a.sessionOK = true
 	}
+}
+
+func (a *Agent) checkSession(ctx context.Context) {
+	a.loadSession()
 	if s := a.ITMO.Session(); a.sessionOK && s != nil && a.Now().Sub(s.RefreshedAt) >= keepAlive {
 		if err := a.ITMO.Refresh(ctx); errors.Is(err, itmo.ErrSessionClosed) {
 			a.closeSession(ctx)
@@ -326,13 +363,14 @@ func (a *Agent) closeSession(ctx context.Context) {
 	if !a.sessionOK {
 		return
 	}
-	mtime, exists := a.Files.SessionMtime()
-	if !exists || mtime != a.loadedMtime {
+	s, mtime, exists, err := a.Files.Session()
+	if err != nil || !exists || !a.sameSession(s, mtime) {
 		a.discardSession()
 		return
 	}
 	a.stopWatch(false)
 	a.st.SessionClosedMtime = max(mtime, 1)
+	a.st.SessionClosedBinding = watchBinding(&s)
 	a.saveState()
 	a.sessionOK = false
 	a.ITMO.SetSession(nil)
@@ -432,8 +470,14 @@ func Health(files state.Files, now time.Time) error {
 	if now.Sub(st.LastPollAt) > healthyPoll {
 		return errors.New("no successful poll in the last 2 minutes")
 	}
-	if m, ok := files.SessionMtime(); ok && st.SessionClosedMtime != 0 && m == st.SessionClosedMtime {
-		return errors.New("ITMO session closed")
+	if st.SessionClosedMtime != 0 {
+		s, m, ok, err := files.Session()
+		if err != nil {
+			return err
+		}
+		if ok && sessionClosed(st, s, m) {
+			return errors.New("ITMO session closed")
+		}
 	}
 	return nil
 }

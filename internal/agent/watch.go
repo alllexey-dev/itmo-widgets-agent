@@ -127,7 +127,7 @@ func (a *Agent) updateWatch(ctx context.Context, idle bool) {
 	if reader == nil && idle && a.watching.refreshBy.Swap(0) > a.Now().Unix() {
 		// A replacement may have arrived while the poll was parked. Never
 		// rotate the superseded session over it, or use the sport allowance.
-		if mtime, ok := a.Files.SessionMtime(); !ok || mtime != a.loadedMtime {
+		if stored, mtime, ok, err := a.Files.Session(); err != nil || !ok || !a.sameSession(stored, mtime) {
 			a.stopWatch(false)
 			return
 		}

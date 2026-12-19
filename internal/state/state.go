@@ -57,6 +57,9 @@ type State struct {
 	LastError  string    `json:"lastError,omitempty"`
 	// SessionClosedMtime is the session file's mtime (Unix ns) when ITMO closed that session; 0 when open.
 	SessionClosedMtime int64 `json:"sessionClosedMtime,omitempty"`
+	// Disambiguate two different QR sessions on a volume with coarse timestamps.
+	// Older state files have only the timestamp.
+	SessionClosedBinding string `json:"sessionClosedBinding,omitempty"`
 	// Events and Sport are the recent history for status, oldest first; no names or lesson titles.
 	Events []EventRecord  `json:"events,omitempty"`
 	Sport  []SportAttempt `json:"sport,omitempty"`
@@ -188,7 +191,7 @@ func (f Files) SaveSession(s Session) (int64, error) {
 	return m, nil
 }
 
-// Wipe removes credentials and the watch baseline. Keep the existing event cursor and history.
+// Wipe removes credentials, the closed-session marker and the watch baseline. Keep the event cursor and history.
 func (f Files) Wipe() error {
 	var errs []error
 	for _, p := range []string{f.TokenPath, f.SessionPath()} {
@@ -196,8 +199,9 @@ func (f Files) Wipe() error {
 			errs = append(errs, err)
 		}
 	}
-	if s, err := f.State(); err == nil && s.Watch != nil {
+	if s, err := f.State(); err == nil && (s.Watch != nil || s.SessionClosedMtime != 0 || s.SessionClosedBinding != "") {
 		s.Watch = nil
+		s.SessionClosedBinding, s.SessionClosedMtime = "", 0
 		errs = append(errs, f.SaveState(s))
 	}
 	return errors.Join(errs...)

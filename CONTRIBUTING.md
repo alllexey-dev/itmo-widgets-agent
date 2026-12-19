@@ -166,6 +166,15 @@ event loop once no pages of events are pending. A session change cancels in-flig
 failure preserves the baseline but pauses checks. A revoked permission drops its baseline; a revoked
 connection or unpair discards the entire watch snapshot. A startup in a new session cannot reuse it.
 
+The event loop reads the login and mtime from the same file descriptor. A new
+QR login can have the previous timestamp on a network volume. Check the actual
+session as well, including on a late rejection. Status and health recognise
+the same closed-session marker, with an opaque session binding on new writes
+and timestamp-only compatibility for older files. Unpair clears both.
+If another process replaced the connection token during a long poll, stop the
+old run rather than act on stale bookings or delete the replacement on a 401.
+This is different from an ordinary renewal, which keeps the connection token.
+
 ### BARS feasibility test
 
 The test-only projection in `internal/watch/project/bars_projection_test.go` works from synthetic

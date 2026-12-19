@@ -10,6 +10,8 @@
   confirms the corresponding grants. Do not give existing connections new rights. The phone remains
   responsible for confirming a change. Keep the sport request budget separate.
 - Discard a late session refresh if a newer QR login was installed while it was in flight.
+- Pick up a renewed login even on volumes with coarse file timestamps. An old poll cannot apply a
+  booking or wipe the new login if the pairing changed while the request was waiting.
 
 ## 0.2.1
 
