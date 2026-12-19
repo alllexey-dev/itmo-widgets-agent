@@ -92,6 +92,9 @@ type ClientMe struct {
 
 // Connection is the part of ConnectionInfo the agent shows.
 type Connection struct {
+	Client     string      `json:"client"`
+	ApprovedAt time.Time   `json:"approvedAt"`
+	RevokedAt  *time.Time  `json:"revokedAt"`
 	ID         string      `json:"id"`
 	Name       string      `json:"name"`
 	ClientID   string      `json:"clientId"`

@@ -98,6 +98,14 @@ another agent runs with this directory and `run` exits. Closing the listener rem
   The only ITMO item the agent keeps is the required My ITMO refresh item. Before a first refresh, the
   account, connection, client id, grant and session must match the server's view. The QR fragment is still
   `v1.`; the payload version and the link format are separate. No SSO or persistent pairing key.
+- `internal/delivery` is the isolated recovery step for the
+  [deferred sign-in pilot](https://github.com/alllexey-dev/itmo-widgets-backend/pull/101).
+  It is not called by `run` or `pair`. Only the session owner can register a deliberately retained
+  protocol-2 pairing. Before integration the owner must verify the sealed offer, refresh in isolation
+  and atomically stage a checked successor without discarding the active login.
+  Run recovery before reporting the previous status. Never acknowledge an in-memory guess.
+  If the acknowledgement response was lost, check the receipt and actual current session again.
+  A receipt alone cannot establish that the account, pairing or login still matches.
 - The phone picks the label of the agent's ITMO.ID session (`/activity` on id.itmo.ru) from the challenge's
   `platform` and its own «Выглядеть как обычный браузер» switch. The agent never signs in to ITMO.ID itself, so it
   has no label setting of its own; its User-Agent on refresh does not change the label.
