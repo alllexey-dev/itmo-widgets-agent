@@ -3,23 +3,19 @@ package agent
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
-	"maps"
 	"math/rand/v2"
 	"net/http"
 	"net/url"
 	"os"
-	"slices"
 	"time"
 
 	"github.com/alllexey-dev/itmo-widgets-agent/internal/backend"
 	"github.com/alllexey-dev/itmo-widgets-agent/internal/budget"
 	"github.com/alllexey-dev/itmo-widgets-agent/internal/config"
 	"github.com/alllexey-dev/itmo-widgets-agent/internal/itmo"
-	"github.com/alllexey-dev/itmo-widgets-agent/internal/notify"
 	"github.com/alllexey-dev/itmo-widgets-agent/internal/pair"
 	"github.com/alllexey-dev/itmo-widgets-agent/internal/sport"
 	"github.com/alllexey-dev/itmo-widgets-agent/internal/state"
@@ -44,7 +40,6 @@ type Agent struct {
 	Backend  *backend.Client
 	ITMO     *itmo.Client
 	Sport    *sport.Executor
-	Notify   *notify.Ntfy
 	Features map[string]bool
 	Log      *slog.Logger
 	Now      func() time.Time
@@ -71,7 +66,6 @@ func Build(cfg config.Config, build backend.BuildInfo, log *slog.Logger, now fun
 		Files:    state.Files{Dir: cfg.StateDir, TokenPath: cfg.TokenFile},
 		Backend:  &backend.Client{BaseURL: cfg.BackendURL, UserAgent: ua, XClient: build.XClient(), HTTP: plain},
 		ITMO:     &itmo.Client{HTTP: itmoHTTP, TokenURL: itmo.DefaultTokenURL, BaseURL: itmo.DefaultBaseURL, UserAgent: ua, Now: now},
-		Notify:   &notify.Ntfy{URL: cfg.NtfyURL, UserAgent: ua, HTTP: plain},
 		Features: cfg.Features,
 		Log:      log,
 		Now:      now,
@@ -85,23 +79,18 @@ func Build(cfg config.Config, build backend.BuildInfo, log *slog.Logger, now fun
 		}
 		return err
 	}
-	a.Sport = &sport.Executor{Backend: a.Backend, ITMO: a.ITMO, Notify: a.Notify, Log: log, Now: now,
+	a.Sport = &sport.Executor{Backend: a.Backend, ITMO: a.ITMO, Log: log, Now: now,
 		Record: func(at state.SportAttempt) { a.st.AddSport(at) }}
 	a.jitter = Jitter
 	return a
 }
 
-// scopeOf is the connection scope each feature needs.
-var scopeOf = map[string]string{"sport": "sport", "friends": "friends:read"}
-
 // PairFlow returns the pairing flow over the same clients; a new connection asks for the scopes of the features.
 func (a *Agent) PairFlow(name, version string, view pair.View) *pair.Flow {
 	u, _ := url.Parse(a.Backend.BaseURL)
-	var scopes []string
-	for _, f := range slices.Sorted(maps.Keys(a.Features)) {
-		if a.Features[f] {
-			scopes = append(scopes, scopeOf[f])
-		}
+	scopes := []string{}
+	if a.Features["sport"] {
+		scopes = append(scopes, "sport")
 	}
 	return &pair.Flow{
 		Backend: a.Backend, ITMO: a.ITMO, Files: a.Files, Origin: u.Scheme + "://" + u.Host,
@@ -152,7 +141,9 @@ func (a *Agent) Run(ctx context.Context) error {
 			if ctx.Err() != nil {
 				return nil
 			}
-			if !a.st.HasSeen(ev.ID) {
+			// An older Backend may have queued a friendship notification. Its
+			// event id contains an ISU. Consume the cursor, never store the id or payload.
+			if ev.Type != "FRIENDSHIP_EVENT_PAYLOAD" && !a.st.HasSeen(ev.ID) {
 				a.st.AddEvent(state.EventRecord{At: a.Now(), Seq: ev.Seq, Type: ev.Type})
 				if err := a.handle(ctx, ev); err != nil {
 					a.Log.Warn("event handling failed", "type", ev.Type, "seq", ev.Seq, "err", err)
@@ -287,8 +278,8 @@ func (a *Agent) checkSession(ctx context.Context) {
 	}
 }
 
-// closeSession: stop MyITMO calls, notify once, poll with itmo=closed until a new session file appears.
-func (a *Agent) closeSession(ctx context.Context) {
+// closeSession: stop MyITMO calls and poll with itmo=closed until a new session file appears.
+func (a *Agent) closeSession(_ context.Context) {
 	if !a.sessionOK {
 		return
 	}
@@ -298,20 +289,12 @@ func (a *Agent) closeSession(ctx context.Context) {
 	a.sessionOK = false
 	a.ITMO.SetSession(nil)
 	a.Log.Warn("ITMO session closed; waiting for a new session (renew)")
-	if err := a.Notify.Send(ctx, "ITMO.Widgets", "Вход агента в ИТМО закончился, обновите его: itmo-widgets-agent renew"); err != nil {
-		a.Log.Warn("notification failed", "err", err)
-	}
 }
 
 func (a *Agent) handleEvent(ctx context.Context, ev backend.Event) error {
 	log := a.Log.With("type", ev.Type, "seq", ev.Seq)
 	switch ev.Type {
 	case "SPORT_FREE_SIGN_LESSONS_PAYLOAD", "SPORT_AUTO_SIGN_LESSONS_PAYLOAD":
-	case "FRIENDSHIP_EVENT_PAYLOAD":
-		if a.Features["friends"] {
-			a.friendship(ctx, ev.Payload)
-		}
-		return nil
 	default:
 		log.Info("event type ignored")
 		return nil
@@ -329,31 +312,6 @@ func (a *Agent) handleEvent(ctx context.Context, ev backend.Event) error {
 		return nil
 	}
 	return err
-}
-
-func (a *Agent) friendship(ctx context.Context, payload json.RawMessage) {
-	var p struct {
-		Event string `json:"event"`
-		User  struct {
-			Name string `json:"name"`
-		} `json:"user"`
-	}
-	if json.Unmarshal(payload, &p) != nil {
-		a.Log.Warn("malformed friendship payload skipped")
-		return
-	}
-	var title string
-	switch p.Event {
-	case "REQUEST_RECEIVED":
-		title = "Новая заявка в друзья"
-	case "REQUEST_ACCEPTED":
-		title = "Заявка в друзья принята"
-	default:
-		return
-	}
-	if err := a.Notify.Send(ctx, title, p.User.Name); err != nil {
-		a.Log.Warn("notification failed", "err", err)
-	}
 }
 
 func (a *Agent) saveState() {

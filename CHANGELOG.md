@@ -13,7 +13,9 @@
 - Report a confirmed refusal only for the current agent attempt. Requires
   [Backend #100](https://github.com/alllexey-dev/itmo-widgets-backend/pull/100) first. On older servers
   or a failed report, never fall back to cancelling by lesson. Backend notifies the phone after a
-  committed cancellation; the agent no longer duplicates refusals in ntfy.
+  committed cancellation.
+- Remove ntfy and the friends feature. No new pairing asks for `friends:read`. Existing configurations
+  may still contain the retired settings. A friends-only installation does not silently enable sport.
 
 ## 0.2.1
 

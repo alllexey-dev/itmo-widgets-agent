@@ -42,7 +42,6 @@ type harness struct {
 	a      *Agent
 	b      *fake.Backend
 	f      *fake.ITMO
-	n      *fake.Ntfy
 	clock  *fake.Clock
 	logs   *logBuffer
 	sleeps []time.Duration
@@ -50,11 +49,11 @@ type harness struct {
 }
 
 func newHarness(t *testing.T, withSession bool) *harness {
-	h := &harness{b: fake.NewBackend(t), f: fake.NewITMO(t), n: fake.NewNtfy(t), clock: fake.NewClock(), logs: &logBuffer{}}
+	h := &harness{b: fake.NewBackend(t), f: fake.NewITMO(t), clock: fake.NewClock(), logs: &logBuffer{}}
 	dir := t.TempDir()
 	cfg := config.Config{
-		BackendURL: h.b.Srv.URL, StateDir: dir, TokenFile: filepath.Join(dir, "agent-token"), NtfyURL: h.n.Srv.URL,
-		Name: "nas", Features: map[string]bool{"sport": true, "friends": true},
+		BackendURL: h.b.Srv.URL, StateDir: dir, TokenFile: filepath.Join(dir, "agent-token"),
+		Name: "nas", Features: map[string]bool{"sport": true},
 	}
 	h.a = Build(cfg, backend.BuildInfo{Version: "test"}, slog.New(slog.NewJSONHandler(h.logs, nil)), h.clock.Now)
 	h.a.ITMO.TokenURL, h.a.ITMO.BaseURL = h.f.TokenURL(), h.f.Srv.URL
@@ -242,7 +241,7 @@ func TestSameEventNeverBooksTwice(t *testing.T) {
 func newHarnessFrom(t *testing.T, old *harness) *harness {
 	h := *old
 	cfg := config.Config{BackendURL: h.b.Srv.URL, StateDir: old.a.Files.Dir, TokenFile: old.a.Files.TokenPath,
-		NtfyURL: h.n.Srv.URL, Name: "nas", Features: old.a.Features}
+		Name: "nas", Features: old.a.Features}
 	h.a = Build(cfg, backend.BuildInfo{Version: "test"}, slog.New(slog.NewJSONHandler(h.logs, nil)), h.clock.Now)
 	h.a.ITMO.TokenURL, h.a.ITMO.BaseURL = h.f.TokenURL(), h.f.Srv.URL
 	ctx, cancel := context.WithCancel(context.Background())
@@ -264,9 +263,7 @@ func TestRedeliveredEventAfterCrashOnlyReportsSatisfied(t *testing.T) {
 	if signIns, _ := h.f.Snapshot(); len(signIns) != 0 || !slices.Equal(reports, []string{"free/9001/mark-satisfied"}) {
 		t.Fatalf("sign-ins %v reports %v", signIns, reports)
 	}
-	if len(h.n.All()) != 0 {
-		t.Fatal("a repeated booking was notified")
-	}
+
 }
 
 func TestSessionClosed(t *testing.T) {
@@ -288,10 +285,6 @@ func TestSessionClosed(t *testing.T) {
 	}
 	if want := []map[string]string{{"itmo": "ok", "version": "test"}}; !reflect.DeepEqual(h.b.Statuses, want) {
 		t.Fatalf("status reports %v, want %v", h.b.Statuses, want)
-	}
-	notes := h.n.All()
-	if len(notes) != 1 || !strings.Contains(notes[0], "itmo-widgets-agent renew") {
-		t.Fatalf("notifications %q", notes)
 	}
 	signIns, refreshes := h.f.Snapshot()
 	if len(signIns) != 0 || refreshes != 1 {
@@ -359,9 +352,6 @@ func TestLogsNeverContainTokens(t *testing.T) {
 	logs := h.logs.String() + status.String()
 	if signIns, refreshes := h.f.Snapshot(); len(signIns) != 1 || refreshes != 1 {
 		t.Fatalf("scenario did not book with a refresh: %v %d", signIns, refreshes)
-	}
-	if n := h.n.All(); len(n) != 2 || !strings.Contains(n[1], "Друг Первый") {
-		t.Fatalf("notifications %q", n)
 	}
 	for _, secret := range []string{"SECRET", fake.AgentToken, "iwc_", "Друг", "Плавание"} {
 		if strings.Contains(logs, secret) {
@@ -451,7 +441,7 @@ func TestRefusalRedeliveryAndLegacyBackend(t *testing.T) {
 			reports, syncs, _ := h.b.Calls()
 			signs, _ := h.f.Snapshot()
 			if !slices.Equal(signs, []int64{9001}) || !slices.Equal(reports, []string{`rejected/{"attempt":"sport-free:11:1","lessonId":9001}`}) ||
-				len(syncs) != 0 || len(h.n.All()) != 0 {
+				len(syncs) != 0 {
 				t.Fatalf("unexpected effects: signs=%d reports=%d syncs=%d", len(signs), len(reports), len(syncs))
 			}
 			logs := h.logs.String()

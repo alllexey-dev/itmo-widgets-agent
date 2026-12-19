@@ -20,14 +20,10 @@ const (
 	FileName          = "agent.env"
 )
 
-// Features the agent understands in IW_FEATURES.
-var knownFeatures = map[string]bool{"sport": true, "friends": true}
-
 type Config struct {
 	BackendURL string
 	StateDir   string
 	TokenFile  string
-	NtfyURL    string
 	Name       string
 	Features   map[string]bool
 	// UI is "auto" (a screen on a terminal, plain logs otherwise), "tui" or "plain".
@@ -60,21 +56,15 @@ func Load(getenv func(string) string) (Config, error) {
 		BackendURL: strings.TrimRight(get("IW_BACKEND_URL", DefaultBackendURL), "/"),
 		StateDir:   dir,
 		TokenFile:  get("IW_AGENT_TOKEN_FILE", filepath.Join(dir, "agent-token")),
-		NtfyURL:    get("IW_NOTIFY_NTFY_URL", ""),
 		Name:       get("IW_AGENT_NAME", host),
 	}
 	if err := checkBackendURL(cfg.BackendURL); err != nil {
 		return Config{}, err
 	}
-	if cfg.NtfyURL != "" {
-		if u, err := url.Parse(cfg.NtfyURL); err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
-			return Config{}, errors.New("IW_NOTIFY_NTFY_URL must be an http(s) URL")
-		}
-	}
 	if cfg.Name, err = cleanName(cfg.Name); err != nil {
 		return Config{}, err
 	}
-	if cfg.Features, err = parseFeatures(get("IW_FEATURES", "sport,friends")); err != nil {
+	if cfg.Features, err = parseFeatures(get("IW_FEATURES", "sport")); err != nil {
 		return Config{}, err
 	}
 	if cfg.UI, err = ParseUI(get("IW_UI", "auto")); err != nil {
@@ -144,11 +134,13 @@ func parseFeatures(s string) (map[string]bool, error) {
 	out := map[string]bool{}
 	for _, f := range strings.Split(s, ",") {
 		f = strings.ToLower(strings.TrimSpace(f))
-		if f == "" {
+		// Ignore the retired entry in existing configurations. A previous
+		// friends-only installation must never silently become a sport agent.
+		if f == "" || f == "friends" {
 			continue
 		}
-		if !knownFeatures[f] {
-			return nil, fmt.Errorf("IW_FEATURES: unknown feature %q (known: sport, friends)", f)
+		if f != "sport" {
+			return nil, fmt.Errorf("IW_FEATURES: unknown feature %q (known: sport)", f)
 		}
 		out[f] = true
 	}
