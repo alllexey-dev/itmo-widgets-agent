@@ -1,6 +1,6 @@
 // Package itmo is the agent's minimal client for ITMO.ID and My ITMO: token refresh, logout of its own session, chosen
-// sport lessons and the sport sign-up. Nothing else. MyItmoApi (github.com/alllexey123/MyItmoApi) is the reference implementation; the
-// wire details below mirror its ItmoIdClient, ItmoTransport and SportApi.
+// sport lessons and the sport sign-up. The separate read-only watch adapter cannot refresh or sign in.
+// MyItmoApi (github.com/alllexey123/MyItmoApi) is the reference implementation.
 package itmo
 
 import (

@@ -55,7 +55,7 @@ func ReadReport(files state.Files) (Report, error) {
 		r.Session = SessionNone
 	default:
 		r.Session, r.Isu, r.Refreshed, r.Expires = SessionOK, s.Isu, s.RefreshedAt, s.ExpiresAt
-		if st.SessionClosedMtime != 0 && m == st.SessionClosedMtime {
+		if sessionClosed(st, s, m) {
 			r.Session = SessionClosed
 		}
 	}

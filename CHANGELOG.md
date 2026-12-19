@@ -10,6 +10,12 @@
   Backend that opens agents to every user (alllexey-dev/itmo-widgets-backend#84); with an older Backend a user
   without the beta grant still gets 403 and the agent retries hourly. The log line for that 403 now says agents are
   turned off on the server.
+- Check the academic schedule, My ITMO grades, pass and selected sheet cells only when Backend
+  confirms the corresponding grants. Do not give existing connections new rights. The phone remains
+  responsible for confirming a change. Keep the sport request budget separate.
+- Discard a late session refresh if a newer QR login was installed while it was in flight.
+- Pick up a renewed login even on volumes with coarse file timestamps. An old poll cannot apply a
+  booking or wipe the new login if the pairing changed while the request was waiting.
 
 - Sport: recognise HTTP 400 with code 137 and legacy 2xx refusals. A lack of places alone keeps the queue
   entry. Access errors and malformed success bodies no longer decide a booking. On other refusals, recheck

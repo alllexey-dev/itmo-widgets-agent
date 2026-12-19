@@ -275,6 +275,10 @@ func (c *Client) ClaimPairing(ctx context.Context, id, claimSecret string) (Clai
 }
 
 func (c *Client) do(ctx context.Context, method, path string, timeout time.Duration, in, out any) error {
+	return c.doBounded(ctx, method, path, timeout, in, out, 8<<20)
+}
+
+func (c *Client) doBounded(ctx context.Context, method, path string, timeout time.Duration, in, out any, limit int64) error {
 	if timeout == 0 {
 		timeout = 30 * time.Second
 	}
@@ -308,9 +312,12 @@ func (c *Client) do(ctx context.Context, method, path string, timeout time.Durat
 		return err
 	}
 	defer resp.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if err != nil {
 		return err
+	}
+	if int64(len(raw)) > limit {
+		return errors.New("backend answer too large")
 	}
 	var env struct {
 		Success bool            `json:"success"`
@@ -324,7 +331,7 @@ func (c *Client) do(ctx context.Context, method, path string, timeout time.Durat
 	if env.Error != nil {
 		code = env.Error.Code
 	}
-	if resp.StatusCode/100 != 2 || (parseErr == nil && !env.Success) {
+	if resp.StatusCode/100 != 2 || resp.StatusCode == http.StatusPartialContent || (parseErr == nil && !env.Success) {
 		return &APIError{Status: resp.StatusCode, Code: code}
 	}
 	if parseErr != nil {

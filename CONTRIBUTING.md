@@ -47,6 +47,8 @@ clock is injected.
 | `internal/agent` | the poll loop: cursor, dedup ids, backoff, 401 logout and wipe, waiting for a token, ITMO session state (`itmo=ok\|closed\|none`), `unpair`, health and status; `Loop` tracks a running loop for the screen and the socket |
 | `internal/control` | the running agent's Unix socket for `attach` and `status`: line-delimited JSON, owner-only |
 | `internal/backend` | Backend client for the routes an agent connection may call (`/api/client/**`, pairing, sport reports) |
+| `internal/watch` | change detection for schedule, marks, the pass and selected spreadsheet inputs |
+| `internal/sheetcsv` | bounded anonymous CSV reader, independent of the ITMO session |
 | `internal/itmo` | minimal ITMO.ID and My ITMO client (see below) |
 | `internal/sport` | booking on `SPORT_*_SIGN_LESSONS_PAYLOAD` events |
 | `internal/pair` | pairing (`CONNECT`, `RENEW`): HPKE key, commitment, QR and link, claim, bundle checks |
@@ -128,7 +130,7 @@ to third parties. On an older server consume the cursor of a friendship event wi
 
 In the ITMO.Widgets ecosystem [MyItmoApi](https://github.com/alllexey123/MyItmoApi) is the only client for official
 ITMO endpoints. The agent is an approved exception, because MyItmoApi targets only the JVM and iOS. `internal/itmo`
-implements exactly four calls and nothing else:
+uses the following calls for sport and session maintenance:
 
 - ITMO.ID token refresh (`refresh_token` grant, client `student-personal-cabinet`, plural `scopes`);
 - ITMO.ID logout of its own session (OIDC logout with its refresh token, client `student-personal-cabinet`), on
@@ -140,12 +142,90 @@ MyItmoApi stays the reference: when a wire detail changes, change it there first
 `error_code`/`code`, 401 handling, the sign-up outcome mapping of `SportSignResult`, `ItmoIdClient.logout`). A new
 ITMO call needs the owner's decision.
 
+## Checking for changes
+
+The additional read-only adapter `itmo.Reader` mirrors the personal schedule, record book
+specializations and records of each current programme from MyItmoApi, and its QR service.
+Only the session owner calls `WatchReader()`, with a ready access token. The result holds no
+refresh token. It cannot follow redirects, refresh, set cookies or retry ITMO calls.
+Cancel the old reads and replace the reader after session rotation. A complete observation
+has a 30 s time limit and a 4 MiB limit, including every programme in a marks check.
+
+A source receives a watch-marked context. Pass it through every HTTP request including any
+refresh requested by the observer. The ordinary `budget.New` transport rejects watch requests.
+`budget.NewWithWatch(base, 60, 60, time.Hour, now)` keeps two independent
+allowances per host: 60 for sport and session maintenance, 60 for all watchers combined. Neither borrows
+from the other. With one programme and no retries, five-minute checks would use about 48 watcher requests
+per hour (schedule, programmes, subjects and pass). Additional programmes, jitter and retries can spend
+the rest. An exhausted budget fails immediately, never sleeps with the session locked.
+
+`internal/watch/project` converts in-memory MyItmoApi replies without making requests. `ScheduleDates`
+maps the Moscow window to inclusive dates; `Schedule` needs every day, including days with `lessons: []`.
+Pass every `Periods` result (main plan and sequential semester) to `Marks` with its corresponding book.
+A missing or empty book skips the whole observation: even a genuinely empty programme delays mark checks
+until it has rows. Explicit null scores and grades are valid. `Pass` preserves the exact hexadecimal text.
+Return projection errors to the watcher, never an empty success: it keeps the previous baseline and any
+pending signal. Never log replies, marks, lessons or the pass.
+
+`backend.Client.WatchSheets` reads `GET /api/client/sheets` on each poll, using the current grant,
+not a per-agent copy or an event cursor. The plan holds only sheet IDs and the inputs to the chosen
+total. Use the ISU of the local session to resolve a unique row. Never accept names, row numbers or
+an arbitrary URL. A header may move, but its normalized path must match uniquely. Dropping a selected
+input withdraws its pending hint, and a new one starts with a baseline. No spreadsheet, row, header,
+formula or value belongs in the state file.
+
+Share one `sheetcsv.New(now)` across all polls and pass its `OpenCSV` to `watch.SheetSource`.
+It exports public tabs from docs.google.com with no credentials, checks every redirect and budgets
+60 GETs per hour including redirects. Each poll rotates through up to four tabs. Each tab has a
+10 s deadline and 5 MiB limit. Leave non-CSV sheets and incomplete results to the phone.
+
+`backend.Client.Signal` is a `watch.Signal`: one authenticated `POST /api/client/signals` containing only
+`kinds` (`schedule`, `marks`, `qr`, `sheets`). A success means accepted, not delivered. The watcher retries a failed
+batch after one minute, outside source calls. `watch.Watcher.RunGranted` reads `GET /api/client/me`
+before a round, including after a restart. No current grant, no source read. `watch:marks`
+covers both My ITMO marks and the sheet inputs. BARS is not enabled. The old Backend and a sport-only
+connection supply no watch grants; the binary cannot add them to a user's connection.
+
+The event loop owns the session and saves the fingerprint snapshot to `state.json` with its cursor.
+Only the observer sees a short-lived access reader. An expired reader requests a refresh from the
+event loop once no pages of events are pending. A session change cancels in-flight reads. A network
+failure preserves the baseline but pauses checks. A revoked permission drops its baseline; a revoked
+connection or unpair discards the entire watch snapshot. A startup in a new session cannot reuse it.
+
+The event loop reads the login and mtime from the same file descriptor. A new
+QR login can have the previous timestamp on a network volume. Check the actual
+session as well, including on a late rejection. Status and health recognise
+the same closed-session marker, with an opaque session binding on new writes
+and timestamp-only compatibility for older files. Unpair clears both.
+If another process replaced the connection token during a long poll, stop the
+old run rather than act on stale bookings or delete the replacement on a 401.
+This is different from an ordinary renewal, which keeps the connection token.
+
+### BARS feasibility test
+
+The test-only projection in `internal/watch/project/bars_projection_test.go` works from synthetic
+MyItmoApi replies. It does not sign in, store a cookie, poll BARS or request a new grant. The
+discipline list identifies plans but does not contain their checkpoint marks. The first matching
+group or flow identifies the journal for a plan. Only a journal for the expected owner and plan
+can establish an observation. Neither a missing journal nor a changed total alone is a new mark.
+
+The website shares the selected period. Never change it for a background check. Read the
+selected owner, year and term before and after the batch. If either check fails or the period
+differs, discard the batch. Leave ambiguous and course-project journals to the phone.
+
+Reading both directories and checking the period twice costs four requests in addition to the
+journals. Ten plans every five minutes would cost 168 requests an hour, before authentication.
+An hourly directory refresh and two journals per five-minute round cost 50 requests with twelve
+rounds, or 58 with fourteen. The last of ten plans then waits about 25 minutes. A future adapter
+must respect the hard host limit even with jitter and retries, and require a separately approved
+SSO grant. Do not spend the sport allowance or change the shared web selection.
+
 ## Rules
 
 - Never log tokens, refresh tokens, claim or pairing secrets, `sid`s, names or lesson titles.
   `TestLogsNeverContainTokens` guards it.
 - Log out only the agent's own ITMO session; never touch the phone's or any other.
-- No polling of My ITMO on a timer except the daily token keep-alive; act only on Backend events.
+- Apart from the daily keep-alive, poll only granted read-only watch sources. Booking always needs a Backend event.
 - Commit messages: one short line.
 
 ## Releases

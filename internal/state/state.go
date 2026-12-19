@@ -4,12 +4,15 @@ package state
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/alllexey-dev/itmo-widgets-agent/internal/watch"
 )
 
 const (
@@ -54,9 +57,20 @@ type State struct {
 	LastError  string    `json:"lastError,omitempty"`
 	// SessionClosedMtime is the session file's mtime (Unix ns) when ITMO closed that session; 0 when open.
 	SessionClosedMtime int64 `json:"sessionClosedMtime,omitempty"`
+	// Disambiguate two different QR sessions on a volume with coarse timestamps.
+	// Older state files have only the timestamp.
+	SessionClosedBinding string `json:"sessionClosedBinding,omitempty"`
 	// Events and Sport are the recent history for status, oldest first; no names or lesson titles.
 	Events []EventRecord  `json:"events,omitempty"`
 	Sport  []SportAttempt `json:"sport,omitempty"`
+	Watch  *WatchRecord   `json:"watch,omitempty"`
+}
+
+// WatchRecord binds fingerprints to one agent session. No account number,
+// session id or sheet selector is written to the poll file.
+type WatchRecord struct {
+	Binding string      `json:"binding"`
+	Data    watch.State `json:"data"`
 }
 
 type EventRecord struct {
@@ -135,18 +149,26 @@ func (f Files) SaveToken(token string) error {
 
 // Session returns the stored session and the file's mtime, or ok=false when there is none.
 func (f Files) Session() (s Session, mtime int64, ok bool, err error) {
-	b, err := os.ReadFile(f.SessionPath())
+	file, err := os.Open(f.SessionPath())
 	if errors.Is(err, os.ErrNotExist) {
 		return Session{}, 0, false, nil
 	}
 	if err != nil {
 		return Session{}, 0, false, err
 	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return Session{}, 0, false, err
+	}
+	b, err := io.ReadAll(file)
+	if err != nil {
+		return Session{}, 0, false, err
+	}
 	if err := json.Unmarshal(b, &s); err != nil || !s.Valid() {
 		return Session{}, 0, false, errors.New("session.json is damaged")
 	}
-	mtime, _ = f.SessionMtime()
-	return s, mtime, true, nil
+	return s, info.ModTime().UnixNano(), true, nil
 }
 
 func (f Files) SessionMtime() (int64, bool) {
@@ -169,13 +191,18 @@ func (f Files) SaveSession(s Session) (int64, error) {
 	return m, nil
 }
 
-// Wipe deletes the connection token and the ITMO session; state.json holds no secret and stays.
+// Wipe removes credentials, the closed-session marker and the watch baseline. Keep the event cursor and history.
 func (f Files) Wipe() error {
 	var errs []error
 	for _, p := range []string{f.TokenPath, f.SessionPath()} {
 		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
 			errs = append(errs, err)
 		}
+	}
+	if s, err := f.State(); err == nil && (s.Watch != nil || s.SessionClosedMtime != 0 || s.SessionClosedBinding != "") {
+		s.Watch = nil
+		s.SessionClosedBinding, s.SessionClosedMtime = "", 0
+		errs = append(errs, f.SaveState(s))
 	}
 	return errors.Join(errs...)
 }
