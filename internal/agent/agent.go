@@ -261,6 +261,13 @@ func (a *Agent) pollFailed(ctx context.Context, err error, backoff *time.Duratio
 	}
 }
 
+// Forget only the in-memory login. The file may already belong to a newer QR.
+func (a *Agent) discardSession() {
+	a.stopWatch(false)
+	a.ITMO.SetSession(nil)
+	a.sessionOK, a.loadedMtime = false, 0
+}
+
 // Jitter spreads a pause over [d/2, d], so many agents do not reconnect in step after an outage.
 func Jitter(d time.Duration) time.Duration {
 	return d/2 + rand.N(d/2+1)
@@ -312,13 +319,6 @@ func (a *Agent) checkSession(ctx context.Context) {
 			a.Log.Warn("ITMO keep-alive refresh failed", "err", err)
 		}
 	}
-}
-
-// Forget only the in-memory login. The file may already belong to a newer QR.
-func (a *Agent) discardSession() {
-	a.stopWatch(false)
-	a.ITMO.SetSession(nil)
-	a.sessionOK, a.loadedMtime = false, 0
 }
 
 // closeSession: stop MyITMO calls, notify once, poll with itmo=closed until a new session file appears.

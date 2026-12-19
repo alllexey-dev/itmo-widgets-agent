@@ -47,13 +47,13 @@ clock is injected.
 | `internal/agent` | the poll loop: cursor, dedup ids, backoff, 401 logout and wipe, waiting for a token, ITMO session state (`itmo=ok\|closed\|none`), `unpair`, health and status; `Loop` tracks a running loop for the screen and the socket |
 | `internal/control` | the running agent's Unix socket for `attach` and `status`: line-delimited JSON, owner-only |
 | `internal/backend` | Backend client for the routes an agent connection may call (`/api/client/**`, pairing, sport reports) |
+| `internal/watch` | change detection for schedule, marks, the pass and selected spreadsheet inputs |
+| `internal/sheetcsv` | bounded anonymous CSV reader, independent of the ITMO session |
 | `internal/itmo` | minimal ITMO.ID and My ITMO client (see below) |
 | `internal/sport` | booking on `SPORT_*_SIGN_LESSONS_PAYLOAD` events |
 | `internal/pair` | pairing (`CONNECT`, `RENEW`): HPKE key, commitment, QR and link, claim, bundle checks |
 | `internal/state` | `agent-token` (the `iwc_` connection token), `session.json` (own ITMO session with `sid` and its end), `state.json`; atomic writes, mode 0600 |
-| `internal/budget` | independent per-host allowances for sport and change checks |
-| `internal/watch` | change detection for schedule, marks, the pass and selected spreadsheet inputs |
-| `internal/sheetcsv` | bounded anonymous CSV reader, independent of the ITMO session |
+| `internal/budget` | per-host request ceiling in the HTTP transport (60 per hour to ITMO) |
 | `internal/notify` | ntfy notifications |
 | `internal/config` | environment and `agent.env` |
 | `internal/tui` | the terminal screen: pairing and status, plain ANSI over `golang.org/x/term` |
@@ -165,6 +165,25 @@ Only the observer sees a short-lived access reader. An expired reader requests a
 event loop once no pages of events are pending. A session change cancels in-flight reads. A network
 failure preserves the baseline but pauses checks. A revoked permission drops its baseline; a revoked
 connection or unpair discards the entire watch snapshot. A startup in a new session cannot reuse it.
+
+### BARS feasibility test
+
+The test-only projection in `internal/watch/project/bars_projection_test.go` works from synthetic
+MyItmoApi replies. It does not sign in, store a cookie, poll BARS or request a new grant. The
+discipline list identifies plans but does not contain their checkpoint marks. The first matching
+group or flow identifies the journal for a plan. Only a journal for the expected owner and plan
+can establish an observation. Neither a missing journal nor a changed total alone is a new mark.
+
+The website shares the selected period. Never change it for a background check. Read the
+selected owner, year and term before and after the batch. If either check fails or the period
+differs, discard the batch. Leave ambiguous and course-project journals to the phone.
+
+Reading both directories and checking the period twice costs four requests in addition to the
+journals. Ten plans every five minutes would cost 168 requests an hour, before authentication.
+An hourly directory refresh and two journals per five-minute round cost 50 requests with twelve
+rounds, or 58 with fourteen. The last of ten plans then waits about 25 minutes. A future adapter
+must respect the hard host limit even with jitter and retries, and require a separately approved
+SSO grant. Do not spend the sport allowance or change the shared web selection.
 
 ## Rules
 
