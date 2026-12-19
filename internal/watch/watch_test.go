@@ -1,0 +1,361 @@
+package watch
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"slices"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"testing/synctest"
+	"time"
+)
+
+var midday = time.Date(2026, 12, 19, 9, 0, 0, 0, time.UTC) // 12:00 Moscow
+
+func at(hour, minute int) time.Time {
+	return time.Date(2026, 12, 19, hour, minute, 0, 0, moscow)
+}
+
+// synctest advances the real timer implementation without sleeping on the wall clock.
+// The injected calendar deliberately does not use the computer's time zone.
+func watcher(start time.Time, sources Sources, signal Signal, state State) *Watcher {
+	epoch := time.Now()
+	w := New(func() time.Time { return start.Add(time.Since(epoch)) }, sources, signal, state)
+	w.jitter = func(d time.Duration) time.Duration { return d }
+	return w
+}
+
+func startLoop(t *testing.T, w *Watcher, kinds ...Kind) context.CancelFunc {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	w.SetEnabled(kinds...)
+	go func() {
+		if err := w.Run(ctx); err != nil {
+			t.Errorf("run: %v", err)
+		}
+	}()
+	synctest.Wait()
+	return cancel
+}
+
+func advance(d time.Duration) {
+	time.Sleep(d)
+	synctest.Wait()
+}
+
+type outbox chan []Kind
+
+func (o outbox) send(_ context.Context, kinds []Kind) error {
+	o <- kinds
+	return nil
+}
+
+func (o outbox) expect(t *testing.T, want ...Kind) {
+	t.Helper()
+	select {
+	case got := <-o:
+		if !slices.Equal(got, want) {
+			t.Fatalf("got %v, want %v", got, want)
+		}
+	default:
+		t.Fatalf("missing %v", want)
+	}
+}
+
+// A script for the watcher goroutine. Repeat the last answer after the script ends.
+func answers[T any](first T, rest ...T) func() T {
+	return func() T {
+		value := first
+		if len(rest) > 0 {
+			first, rest = rest[0], rest[1:]
+		}
+		return value
+	}
+}
+
+func TestFirstAnswerThenOneSignalForTheChangedKinds(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		score := answers(51.0, 60.0)
+		pass := answers("synthetic-qr", "updated")
+		room := answers("private room", "different")
+		signals := make(outbox, 8)
+		sources := Sources{
+			Schedule: func(_ context.Context, start, end time.Time) ([]Lesson, error) {
+				if !start.Equal(at(0, 0)) || !end.Equal(at(0, 0).AddDate(0, 0, 8)) {
+					t.Error("not today through the next seven days")
+				}
+				return []Lesson{{Start: at(14, 0), End: at(15, 30), FlowTypeID: 2, Room: room(), TeacherName: "synthetic teacher"}}, nil
+			},
+			Marks: func(_ context.Context, year, half int) ([]Mark, error) {
+				if year != 2026 || half != 1 {
+					t.Error("wrong half-year")
+				}
+				return []Mark{{EntryID: 123456, CurrentScore: score(), Rate: "synthetic grade"}}, nil
+			},
+			QR: func(context.Context) (string, error) { return pass(), nil },
+		}
+		w := watcher(midday, sources, signals.send, nil)
+		defer startLoop(t, w, QR, Marks, Schedule)()
+		if len(signals) != 0 || len(w.Snapshot()) != 3 {
+			t.Fatal("first answer was not a baseline")
+		}
+		data, err := json.Marshal(w.Snapshot())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, raw := range []string{"synthetic", "private room", "123456", "2026-12-19", "teacher", "grade"} {
+			if bytes.Contains(data, []byte(raw)) {
+				t.Fatal("the snapshot contains source data")
+			}
+		}
+
+		advance(5*time.Minute - time.Second)
+		if len(signals) != 0 {
+			t.Fatal("polled early")
+		}
+		advance(time.Second)
+		advance(5 * time.Minute)
+		signals.expect(t, Schedule, Marks, QR)
+		if len(signals) != 0 {
+			t.Fatal("duplicate signal")
+		}
+	})
+}
+
+func TestOneEmptyIsHeldAndFailuresAreNotAnswers(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var n int
+		sent := make(outbox, 8)
+		sources := Sources{QR: func(context.Context) (string, error) {
+			n++
+			switch n {
+			case 1, 5:
+				return "synthetic", nil
+			case 2, 4, 6, 8:
+				return "", nil
+			case 3, 7:
+				return "never store a failed result", errors.New("private upstream error")
+			default:
+				return "synthetic", nil
+			}
+		}}
+		w := watcher(midday, sources, sent.send, nil)
+		defer startLoop(t, w, QR)()
+		for i, want := range []int{0, 0, 1, 2, 2, 2, 3} {
+			advance(5 * time.Minute)
+			if len(sent) != want {
+				t.Fatalf("after poll %d: sent %d, want %d", i+2, len(sent), want)
+			}
+		}
+	})
+}
+
+func TestFailedSignalSurvivesRestartWithoutReplayingSuccessfulHints(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		pass := answers("initial", "changed")
+		var attempts atomic.Int32
+		sources := Sources{QR: func(context.Context) (string, error) { return pass(), nil }}
+		signal := func(context.Context, []Kind) error {
+			if attempts.Add(1) <= 2 {
+				return errors.New("sensitive API failure")
+			}
+			return nil
+		}
+		first := watcher(midday, sources, signal, nil)
+		stop := startLoop(t, first, QR)
+		advance(5 * time.Minute)
+		stop()
+		synctest.Wait()
+		if attempts.Load() != 1 || !first.Snapshot()[QR].Pending {
+			t.Fatal("signal was not retained")
+		}
+
+		var state State
+		raw, err := json.Marshal(first.Snapshot())
+		if err != nil || json.Unmarshal(raw, &state) != nil {
+			t.Fatal("invalid snapshot")
+		}
+		second := watcher(midday, sources, signal, state)
+		clear(state) // the caller retains ownership of its restart data
+		defer startLoop(t, second, QR)()
+		if attempts.Load() != 2 || !second.Snapshot()[QR].Pending {
+			t.Fatal("restart lost a failed signal")
+		}
+		advance(time.Minute)
+		advance(10 * time.Minute)
+		if attempts.Load() != 3 || second.Snapshot()[QR].Pending {
+			t.Fatal("incorrect retry or duplicate delivery")
+		}
+	})
+}
+
+func TestNightCoalescesAtSixButNotForThePass(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		score := answers(1.0, 2.0, 3.0)
+		pass := answers("a", "b", "c")
+		signals := make(outbox, 8)
+		w := watcher(at(23, 58).UTC(), Sources{
+			Marks: func(context.Context, int, int) ([]Mark, error) {
+				return []Mark{{CurrentScore: score()}}, nil
+			},
+			QR: func(context.Context) (string, error) { return pass(), nil },
+		}, signals.send, nil)
+		defer startLoop(t, w, Marks, QR)()
+		advance(5 * time.Minute) // 00:03
+		advance(5 * time.Minute) // 00:08
+		advance(5*time.Hour + 52*time.Minute - time.Second)
+		signals.expect(t, QR)
+		signals.expect(t, QR)
+		if len(signals) != 0 {
+			t.Fatal("non-QR signal at night")
+		}
+		advance(time.Second) // 06:00, before the next 06:03 poll
+		signals.expect(t, Marks)
+		if len(signals) != 0 {
+			t.Fatal("duplicate morning signal")
+		}
+	})
+}
+
+func TestPermissionChangeCancelsAReadAndForgetsTheBaseline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var reads atomic.Int32
+		sent := make(outbox, 8)
+		var cancelled bool
+		resume := make(chan struct{})
+		w := watcher(midday, Sources{QR: func(ctx context.Context) (string, error) {
+			n := reads.Add(1)
+			if n == 2 {
+				<-ctx.Done()
+				cancelled = true
+				<-resume
+			}
+			return number(int64(n)), nil
+		}}, sent.send, nil)
+		defer startLoop(t, w)()
+		advance(time.Hour)
+		if reads.Load() != 0 {
+			t.Fatal("read without permission")
+		}
+		w.SetEnabled(QR)
+		synctest.Wait()
+		advance(5 * time.Minute)
+		w.SetEnabled()
+		w.SetEnabled(QR)
+		close(resume)
+		synctest.Wait()
+		if reads.Load() != 3 || len(sent) != 0 || !cancelled {
+			t.Fatalf("read count=%d, signals=%d, cancelled=%v", reads.Load(), len(sent), cancelled)
+		}
+		advance(5 * time.Minute)
+		if len(sent) != 1 {
+			t.Fatal("re-enabled source did not resume")
+		}
+		w.SetEnabled()
+		advance(time.Hour)
+		if reads.Load() != 4 || len(w.Snapshot()) != 0 {
+			t.Fatal("revocation retained work or state")
+		}
+	})
+}
+
+func TestRevokingOneKindWhileSendingRetainsTheOther(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		score := answers(1.0, 2.0, 3.0)
+		pass := answers("a", "b", "c")
+		var signals [][]Kind
+		w := watcher(midday, Sources{
+			Marks: func(context.Context, int, int) ([]Mark, error) { return []Mark{{CurrentScore: score()}}, nil },
+			QR:    func(context.Context) (string, error) { return pass(), nil },
+		}, func(ctx context.Context, kinds []Kind) error {
+			signals = append(signals, kinds)
+			if len(signals) == 1 {
+				<-ctx.Done()
+			}
+			return ctx.Err()
+		}, nil)
+		defer startLoop(t, w, Marks, QR)()
+		advance(5 * time.Minute)
+		w.SetEnabled(Marks)
+		synctest.Wait()
+		if len(signals) != 2 || !slices.Equal(signals[0], []Kind{Marks, QR}) || !slices.Equal(signals[1], []Kind{Marks}) {
+			t.Fatalf("signals: %v", signals)
+		}
+		if _, ok := w.Snapshot()[QR]; ok {
+			t.Fatal("retained revoked state")
+		}
+	})
+}
+
+func TestConcurrentSnapshotsAndScopeChanges(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := watcher(midday, Sources{QR: func(context.Context) (string, error) { return "synthetic", nil }},
+			func(context.Context, []Kind) error { return nil }, nil)
+		defer startLoop(t, w, QR)()
+		if w.Run(t.Context()) == nil {
+			t.Fatal("two concurrent loops")
+		}
+		var wg sync.WaitGroup
+		for range 4 {
+			wg.Go(func() {
+				for range 50 {
+					state := w.Snapshot()
+					if c, ok := state[QR]; ok {
+						clear(c.Hashes)
+					}
+					w.SetEnabled()
+					w.SetEnabled(QR)
+				}
+			})
+		}
+		wg.Wait()
+		synctest.Wait()
+		if len(w.Snapshot()) != 1 {
+			t.Fatal("last grant was lost")
+		}
+	})
+}
+
+func TestDefaultJitterKeepsTheNextPollWithinTenPercent(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var reads atomic.Int32
+		w := New(time.Now, Sources{QR: func(context.Context) (string, error) {
+			reads.Add(1)
+			return "same", nil
+		}}, make(outbox, 1).send, nil)
+		defer startLoop(t, w, QR)()
+		advance(4*time.Minute + 29*time.Second)
+		if reads.Load() != 1 {
+			t.Fatal("early poll")
+		}
+		advance(61 * time.Second)
+		if reads.Load() != 2 {
+			t.Fatal("late poll")
+		}
+	})
+}
+
+func TestRevocationDropsNightHints(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		scores := answers(1.0, 2.0)
+		signals := make(outbox, 8)
+		w := watcher(at(5, 50), Sources{Marks: func(context.Context, int, int) ([]Mark, error) {
+			return []Mark{{CurrentScore: scores()}}, nil
+		}}, signals.send, nil)
+		defer startLoop(t, w, Marks)()
+		advance(5 * time.Minute)
+		if !w.Snapshot()[Marks].Pending {
+			t.Fatal("night hint not retained")
+		}
+		w.SetEnabled()
+		advance(6 * time.Minute)
+		w.SetEnabled(Marks)
+		synctest.Wait()
+		if len(signals) != 0 || w.Snapshot()[Marks].Pending {
+			t.Fatal("a new grant inherited an old hint")
+		}
+	})
+}
