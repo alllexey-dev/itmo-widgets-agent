@@ -104,7 +104,12 @@ another agent runs with this directory and `run` exits. Closing the listener rem
   It is not called by `run` or `pair`. Only the session owner can register a deliberately retained
   protocol-2 pairing. `CreateLocalOwner` installs the encrypted login (`session.json`) and a
   random AES-256 storage key (`session.key`) in a private Unix directory, only after a fresh QR.
-  This is not the QR pairing key. The directory must have mode 0700 and both files 0600.
+  The directory must have mode 0700 and both files 0600. The storage key is not the QR key.
+  Only `Target.OpenForRetention` can produce a `pair.Recipient` from a checked protocol-2
+  claim. Match the pairing id, account and login before saving. Keep the receiver private
+  key inside the encrypted record across restarts, cancellations and activations, but never
+  store the QR secret or link. A verifier still has to authenticate the sender, validate all
+  offer bindings and check the account and session independently after refresh.
   Use a dedicated test directory, never the running agent's. A copy of the whole directory
   includes everything needed to read the login: protect backups like the login itself.
   `OpenLocalOwner` never creates a key. A missing key requires a new QR, not automatic repair.
@@ -113,8 +118,7 @@ another agent runs with this directory and `run` exits. Closing the listener rem
   A pending retry authenticates the offer again but reuses the saved refresh result.
   A crash during refresh leaves only an attempt:
   wait for cancellation or expiry, never repeat the refresh or acknowledge the attempt.
-  Integration still needs a real verifier, independent account and session
-  checks after refresh, and one writer shared by the service, QR renewal and logout.
+  Integration also needs one writer shared by the service, QR renewal and logout.
   Run recovery before reporting the previous status. Never acknowledge an in-memory guess.
   If the acknowledgement response was lost, check the receipt and actual current session again.
   A receipt alone cannot establish that the account, pairing or login still matches.

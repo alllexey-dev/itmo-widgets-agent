@@ -12,8 +12,9 @@
 - Pairing and QR renewal use protocol 2, with grants on the phone and My ITMO access in `status`.
   Existing sessions need no migration. An older phone may need an app update before scanning a new QR.
 - Test recovery from an encrypted local record after a lost acknowledgement without refreshing twice.
-  The isolated pilot now keeps its storage key beside the encrypted login on Unix. A missing
-  key never triggers automatic replacement. The running agent is unchanged: QR is still required
+  The isolated pilot keeps the verified QR receiver inside the encrypted record on Unix, with
+  a separate local storage key beside it. A missing key never triggers automatic replacement.
+  The running agent is unchanged: QR is still required
   for renewal, with no new grants, retained QR key or SSO.
 - Agents are no longer a closed beta: the README says how to start instead of asking to be added to a list. Needs
   Backend that opens agents to every user (alllexey-dev/itmo-widgets-backend#84); with an older Backend a user

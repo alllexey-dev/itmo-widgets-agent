@@ -22,15 +22,21 @@ type loginStorage interface {
 
 // CreateLocalOwner is only for a fresh, verified QR. It never replaces an
 // existing login. A private key left by a failed first install can be reused.
-func CreateLocalOwner(files state.Files, p Pair, active state.Session, verifier Verifier, now func() time.Time) (*FileOwner, error) {
-	if now == nil || !(loginRecord{Pair: p, Active: active}).fresh(now()) {
+func CreateLocalOwner(files state.Files, p Pair, active state.Session, recipient VerifiedRecipient,
+	verifier Verifier, now func() time.Time) (*FileOwner, error) {
+	if now == nil {
 		return nil, ErrStale
 	}
+	record, err := initialRecord(p, active, recipient, now())
+	if err != nil {
+		return nil, err
+	}
+	defer clear(record.Receiver)
 	o, err := localOwner(files, verifier, now, true)
 	if err != nil {
 		return nil, err
 	}
-	if err := o.Retain(p, active); err != nil {
+	if err := o.save(record, true); err != nil {
 		return nil, err
 	}
 	return o, nil
@@ -43,9 +49,11 @@ func OpenLocalOwner(files state.Files, verifier Verifier, now func() time.Time) 
 	if err != nil {
 		return nil, err
 	}
-	if _, err := o.load(); err != nil {
+	record, err := o.load()
+	if err != nil {
 		return nil, err
 	}
+	clear(record.Receiver)
 	return o, nil
 }
 

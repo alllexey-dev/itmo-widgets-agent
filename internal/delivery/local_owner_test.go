@@ -16,7 +16,7 @@ import (
 func createLocal(t *testing.T, files state.Files, v *verifier) *delivery.FileOwner {
 	t.Helper()
 	p := v.proof.Base
-	o, err := delivery.CreateLocalOwner(files, p, login(p, p.Active, "old"), v, now)
+	o, err := delivery.CreateLocalOwner(files, p, login(p, p.Active, "old"), qrFixture{}, v, now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -49,7 +49,7 @@ func TestLocalOwnerExplicitQRAndRecovery(t *testing.T) {
 	}
 	legacy := p
 	legacy.RetainedV2 = false
-	if _, err := delivery.CreateLocalOwner(files, legacy, login(p, p.Active, "old"), v, now); err == nil {
+	if _, err := delivery.CreateLocalOwner(files, legacy, login(p, p.Active, "old"), qrFixture{}, v, now); err == nil {
 		t.Fatal("adopted a regular pairing")
 	}
 	requireAbsent(t, files.Dir)
@@ -102,7 +102,7 @@ func TestLocalOwnerExplicitQRAndRecovery(t *testing.T) {
 	if s, err := files.State(); err != nil || s.Cursor != 13 {
 		t.Fatal("local wipe touched poll state")
 	}
-	if o.Retain(p, login(p, p.Active, "old")) == nil {
+	if o.Retain(p, login(p, p.Active, "old"), qrFixture{}) == nil {
 		t.Fatal("wiped owner reused an old key")
 	}
 	createLocal(t, files, v)
@@ -124,7 +124,7 @@ func TestLocalOwnerKeyLossRequiresQRWithoutChangingLogin(t *testing.T) {
 		t.Fatal("missing key did not request a QR")
 	}
 	p := v.proof.Base
-	if _, err := delivery.CreateLocalOwner(files, p, login(p, p.Active, "other"), v, now); err == nil || o.Wipe(p) == nil {
+	if _, err := delivery.CreateLocalOwner(files, p, login(p, p.Active, "other"), qrFixture{}, v, now); err == nil || o.Wipe(p) == nil {
 		t.Fatal("overwrote a login or wiped an unverified pairing")
 	}
 	requireAbsent(t, keyPath)
@@ -139,7 +139,7 @@ func TestLocalOwnerResumesFailedFirstInstallOnlyAfterExplicitQR(t *testing.T) {
 	p := v.proof.Base
 	bad := login(p, p.Active, "old")
 	bad.AccessToken = strings.Repeat("x", 512<<10) // sealed record exceeds the read limit
-	if _, err := delivery.CreateLocalOwner(files, p, bad, v, now); err == nil {
+	if _, err := delivery.CreateLocalOwner(files, p, bad, qrFixture{}, v, now); err == nil {
 		t.Fatal("expected failed login installation")
 	}
 	keyPath := filepath.Join(files.Dir, "session.key")
@@ -201,7 +201,7 @@ func TestLocalOwnerRefusesUntrustedFiles(t *testing.T) {
 			}
 			before, err := os.Lstat(files.Dir)
 			must(err)
-			if _, err := delivery.CreateLocalOwner(files, p, login(p, p.Active, "old"), v, now); err == nil {
+			if _, err := delivery.CreateLocalOwner(files, p, login(p, p.Active, "old"), qrFixture{}, v, now); err == nil {
 				t.Fatal("installed in an untrusted or occupied location")
 			}
 			after, err := os.Lstat(files.Dir)
@@ -256,7 +256,7 @@ func TestLocalOwnerUnavailableOnWindows(t *testing.T) {
 	files := agentFiles(t)
 	_, _, o := setup(t)
 	p := o.pair
-	if _, err := delivery.CreateLocalOwner(files, p, login(p, p.Active, "old"), &verifier{}, now); err == nil {
+	if _, err := delivery.CreateLocalOwner(files, p, login(p, p.Active, "old"), qrFixture{}, &verifier{}, now); err == nil {
 		t.Fatal("enabled the pilot on Windows")
 	}
 	requireAbsent(t, files.Dir)
