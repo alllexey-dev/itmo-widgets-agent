@@ -135,7 +135,15 @@ func Step(ctx context.Context, c *backend.Client, owner Owner, now func() time.T
 	}
 	expected := Stage{Base: p, DeliveryID: r.DeliveryID, Version: r.Version, Session: o.Itmo, Grant: backend.RefreshGrantID}
 	if staged != nil && *staged != expected {
-		return ErrStale
+		// The slot only retains its latest receipt. A newer offer on this exact
+		// pairing and unchanged live approval supersedes an unacknowledged
+		// candidate even if we were offline for the cancellation and cleanup.
+		if staged.Version >= expected.Version || staged.DeliveryID == expected.DeliveryID {
+			return ErrStale
+		}
+		if err := owner.Discard(ctx, *staged); err != nil {
+			return errLocal
+		}
 	}
 	if !refreshOnly(o.ItmoGrants) || !expected.usable(now()) {
 		return c.DecideDelivery(ctx, r, "REJECT")

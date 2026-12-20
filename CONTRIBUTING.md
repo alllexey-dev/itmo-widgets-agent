@@ -107,6 +107,8 @@ another agent runs with this directory and `run` exits. Closing the listener rem
   Run recovery before reporting the previous status. Never acknowledge an in-memory guess.
   If the acknowledgement response was lost, check the receipt and actual current session again.
   A receipt alone cannot establish that the account, pairing or login still matches.
+  If a newer pending offer superseded a cancellation while offline, discard only the old stage
+  after confirming the same pairing and unchanged active login. Verify the new offer as usual.
 - The phone picks the label of the agent's ITMO.ID session (`/activity` on id.itmo.ru) from the challenge's
   `platform` and its own «Выглядеть как обычный браузер» switch. The agent never signs in to ITMO.ID itself, so it
   has no label setting of its own; its User-Agent on refresh does not change the label.
