@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A slow `unpair` targets the original connection even if another terminal
+  finishes a new QR while the first command waits for logout or revocation.
 - A failed first pairing no longer leaves a revoked token blocking the next `pair`.
   A QR still open when another connection is installed no longer replaces that connection.
 - On the development Backend only, `IW_DEV_WATCH=1` lets a new pairing offer optional
