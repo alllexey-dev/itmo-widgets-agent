@@ -22,6 +22,11 @@ func TestUnpair(t *testing.T) {
 		wantText   string
 	}{
 		{name: "200 revokes on the server", wantServer: true, wantText: "сервер отозвал подключение"},
+		{name: "session without a connection token", setup: func(h *harness) {
+			if err := os.Remove(h.a.Files.TokenPath); err != nil {
+				t.Error(err)
+			}
+		}, wantText: "Если агент ещё в списке"},
 		{name: "401: already revoked", setup: func(h *harness) { h.b.Token = "iwc_other" }, wantServer: true},
 		{name: "503: a warning", setup: func(h *harness) { h.b.SelfStatus = 503 }, wantErr: true, wantText: "Внимание"},
 		{name: "network error: a warning", setup: func(h *harness) { h.b.Srv.Close() }, wantErr: true,

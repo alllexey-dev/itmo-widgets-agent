@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"os"
 	"runtime"
 	"slices"
 	"strings"
@@ -80,6 +81,8 @@ func (f *Flow) Pair(ctx context.Context, renew bool) error {
 		ch, err = f.Backend.WithToken(token).RenewPairing(ctx, commitment, grants)
 	case tokenErr == nil:
 		return ErrPaired
+	case !errors.Is(tokenErr, os.ErrNotExist):
+		return fmt.Errorf("токен агента не читается: %w", tokenErr)
 	default:
 		ch, err = f.connect(ctx, backend.ChallengeRequest{Kind: KindConnect, ClientID: backend.AgentClientID,
 			KeyCommitment: commitment, Name: f.Name, Version: f.Version, Platform: Platform(), Grants: grants})
@@ -206,11 +209,27 @@ func (f *Flow) finish(ctx context.Context, token, claimedID string, saveToken bo
 		return fmt.Errorf("ITMO.ID недоступен, попробуйте позже: %w", err)
 	}
 	if saveToken {
-		if err := f.Files.SaveToken(token); err != nil {
+		if err := f.Files.CreatePair(token, *c.Session()); err != nil {
 			return err
 		}
+	} else if err := f.replaceSession(ctx, token, c); err != nil {
+		return err
 	}
+	f.Log.Info("paired", "isu", me.Isu)
+	f.View.Paired(me.Isu)
+	return nil
+}
+
+// Another terminal can disconnect and pair again while this QR is open.
+func (f *Flow) replaceSession(ctx context.Context, token string, c *itmo.Client) error {
 	old, _, hadOld, _ := f.Files.Session()
+	current, err := f.Files.Token()
+	if err != nil {
+		return err
+	}
+	if current != token {
+		return errors.New("подключение изменилось, запустите renew ещё раз")
+	}
 	if _, err := f.Files.SaveSession(*c.Session()); err != nil {
 		return err
 	}
@@ -219,8 +238,6 @@ func (f *Flow) finish(ctx context.Context, token, claimedID string, saveToken bo
 			f.Log.Warn("ending the replaced ITMO session failed; the phone ends it", "err", err)
 		}
 	}
-	f.Log.Info("paired", "isu", me.Isu)
-	f.View.Paired(me.Isu)
 	return nil
 }
 

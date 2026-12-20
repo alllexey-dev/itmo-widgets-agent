@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A failed first pairing no longer leaves a revoked token blocking the next `pair`.
+  A QR still open when another connection is installed no longer replaces that connection.
 - On the development Backend only, `IW_DEV_WATCH=1` lets a new pairing offer optional
   schedule, grade (including sheet) and pass checks. Existing connections, renewals and
   production pairing are unchanged.

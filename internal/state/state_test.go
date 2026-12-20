@@ -57,6 +57,27 @@ func TestFilesRoundTripWithPrivateModes(t *testing.T) {
 	}
 }
 
+func TestCreatePairRollsBackOnlyTheSessionIfTheTokenAlreadyExists(t *testing.T) {
+	f := Files{Dir: t.TempDir(), TokenPath: filepath.Join(t.TempDir(), "agent-token")}
+	if err := f.SaveToken("iwc_other"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.CreatePair("iwc_new", Session{RefreshToken: "new"}); !errors.Is(err, os.ErrExist) {
+		t.Fatalf("want file exists, got %v", err)
+	}
+	if token, err := f.Token(); err != nil || token != "iwc_other" {
+		t.Fatal("overwrote a token on another path")
+	}
+	if _, err := os.Stat(f.SessionPath()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("left a session for a connection that was not installed")
+	}
+	for dir, count := range map[string]int{f.Dir: 0, filepath.Dir(f.TokenPath): 1} {
+		if entries, err := os.ReadDir(dir); err != nil || len(entries) != count {
+			t.Fatal("staged credentials left on disk")
+		}
+	}
+}
+
 func TestDamagedSession(t *testing.T) {
 	f := Files{Dir: t.TempDir()}
 	os.WriteFile(f.SessionPath(), []byte(`{"isu":1}`), 0o600)

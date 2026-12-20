@@ -104,6 +104,10 @@ func keepLast[T any](xs []T, n int) []T {
 
 // WriteAtomic writes through a temporary file and a rename, so readers never see half a file.
 func WriteAtomic(path string, data []byte, perm os.FileMode) error {
+	return publish(path, data, perm, os.Rename)
+}
+
+func publish(path string, data []byte, perm os.FileMode, install func(tmp, path string) error) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
@@ -128,7 +132,7 @@ func WriteAtomic(path string, data []byte, perm os.FileMode) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	return os.Rename(tmp.Name(), path)
+	return install(tmp.Name(), path)
 }
 
 func (f Files) Token() (string, error) {
@@ -145,6 +149,32 @@ func (f Files) Token() (string, error) {
 
 func (f Files) SaveToken(token string) error {
 	return WriteAtomic(f.TokenPath, []byte(token+"\n"), 0o600)
+}
+
+// CreatePair stages each file on its own volume. A running service wakes up on
+// the token, so publish it last. Neither link can replace a concurrent pairing.
+func (f Files) CreatePair(token string, session Session) error {
+	b, err := json.Marshal(session)
+	if err != nil {
+		return err
+	}
+	return publish(f.TokenPath, []byte(token+"\n"), 0o600, func(stagedToken, tokenPath string) error {
+		return publish(f.SessionPath(), b, 0o600, func(stagedSession, path string) error {
+			if err := os.Link(stagedSession, path); err != nil {
+				return err
+			}
+			if err := os.Link(stagedToken, tokenPath); err != nil {
+				// Only roll back our own session, never a replacement.
+				staged, e1 := os.Stat(stagedSession)
+				current, e2 := os.Lstat(path)
+				if e1 == nil && e2 == nil && os.SameFile(staged, current) {
+					return errors.Join(err, os.Remove(path))
+				}
+				return err
+			}
+			return nil
+		})
+	})
 }
 
 // Session returns the stored session and the file's mtime, or ok=false when there is none.
