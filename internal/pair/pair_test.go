@@ -365,6 +365,88 @@ func TestPair(t *testing.T) {
 	}
 }
 
+func TestPairCanRetryAfterSessionWriteFails(t *testing.T) {
+	w := newWorld(t)
+	// A directory blocks the session file even for an elevated test runner.
+	if err := os.Mkdir(w.files.SessionPath(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	w.phone(t, pair.KindConnect, 100001, false)
+	if err := w.flow.Pair(t.Context(), false); err == nil {
+		t.Fatal("paired without saving the session")
+	}
+	if w.b.SelfRevokes != 1 || !slices.Equal(w.f.LoggedOut(), []string{"SECRET-REFRESH-1"}) {
+		t.Fatal("failed pairing did not revoke the connection and end the new session exactly once")
+	}
+	if _, err := w.files.Token(); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("the revoked token would block the next pair")
+	}
+	if err := os.Remove(w.files.SessionPath()); err != nil {
+		t.Fatal(err)
+	}
+	// A fresh QR, with the original state directory and no unpair.
+	retry := newWorld(t)
+	retry.flow.Files = w.files
+	retry.phone(t, pair.KindConnect, 100001, false)
+	if err := retry.flow.Pair(t.Context(), false); err != nil {
+		t.Fatal(err)
+	}
+	if token, err := w.files.Token(); err != nil || token != fake.AgentToken {
+		t.Fatal("retry did not publish the token")
+	}
+	if _, _, ok, err := w.files.Session(); !ok || err != nil {
+		t.Fatal("retry did not save the session")
+	}
+}
+
+func TestPairRefusesAnUnreadableTokenBeforeCreatingAChallenge(t *testing.T) {
+	w := newWorld(t)
+	if err := os.WriteFile(w.files.TokenPath, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.flow.Pair(t.Context(), false); err == nil || len(w.b.Created) != 0 {
+		t.Fatal("an empty token was treated as a missing token")
+	}
+}
+
+func TestPairKeepsAConnectionInstalledWhileTheQRWasOpen(t *testing.T) {
+	for _, renew := range []bool{false, true} {
+		kind, revokes := pair.KindConnect, 1
+		if renew {
+			kind, revokes = pair.KindRenew, 0
+		}
+		t.Run(kind, func(t *testing.T) {
+			w := newWorld(t)
+			if renew {
+				if err := w.files.SaveToken(fake.AgentToken); err != nil {
+					t.Fatal(err)
+				}
+			}
+			w.phone(t, kind, 100001, false)
+			sleep := w.flow.Sleep
+			w.flow.Sleep = func(context.Context, time.Duration) error {
+				w.flow.Sleep = sleep
+				if _, err := w.files.SaveSession(state.Session{Isu: 100002, Sid: "other", RefreshToken: "replacement"}); err != nil {
+					t.Fatal(err)
+				}
+				return w.files.SaveToken("iwc_replacement")
+			}
+			if err := w.flow.Pair(t.Context(), renew); err == nil {
+				t.Fatal("stale QR replaced a new connection")
+			}
+			if token, err := w.files.Token(); err != nil || token != "iwc_replacement" {
+				t.Fatal("lost the replacement token")
+			}
+			if session, _, ok, err := w.files.Session(); !ok || err != nil || session.Sid != "other" {
+				t.Fatal("lost the replacement session")
+			}
+			if w.b.SelfRevokes != revokes || !slices.Equal(w.f.LoggedOut(), []string{"SECRET-REFRESH-1"}) {
+				t.Fatal("wrong connection or login ended")
+			}
+		})
+	}
+}
+
 func TestClaimMatchesTheCurrentAgentBeforeUsingTheSession(t *testing.T) {
 	const valid = `{"isu":100001,"connection":{"id":"c1","clientId":"itmo-widgets-agent",` +
 		`"itmo":{"sid":"sid-new","expiresAt":"2027-01-05T06:00:00Z"},"itmoGrants":["itmo:refresh:student-personal-cabinet"]}}`
