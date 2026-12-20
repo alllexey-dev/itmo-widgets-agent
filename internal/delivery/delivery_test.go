@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"slices"
@@ -20,7 +21,6 @@ import (
 const (
 	pending    = `{"receipt":{"deliveryId":"00000000-0000-4000-8000-000000000790","version":1,"phase":"PENDING"},"offer":{"deliveryId":"00000000-0000-4000-8000-000000000790","pairingId":"00000000-0000-4000-8000-000000000789","expectedVersion":0,"expectedApprovedAt":"2026-10-12T09:00:00Z","itmo":{"sid":"synthetic-new","expiresAt":"2026-12-11T09:00:00Z"},"itmoGrants":["itmo:refresh:student-personal-cabinet"],"sealedBlob":"AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4v"}}`
 	register   = `{"pairingId":"00000000-0000-4000-8000-000000000789"}`
-	ack        = `{"deliveryId":"00000000-0000-4000-8000-000000000790","version":1,"decision":"ACK"}`
 	connection = "00000000-0000-4000-8000-000000000601"
 	prefix     = "/api/client/itmo-delivery"
 )
@@ -128,6 +128,7 @@ func (r *relay) RoundTrip(req *http.Request) (*http.Response, error) {
 		b, _ := json.Marshal(r.me)
 		data = string(b)
 	case "POST " + prefix + "/decision":
+		ack := fmt.Sprintf(`{"deliveryId":"%s","version":%d,"decision":"ACK"}`, r.slot.Receipt.DeliveryID, r.slot.Receipt.Version)
 		decision := ""
 		switch string(body) {
 		case ack:
@@ -206,6 +207,71 @@ func TestDeliveryLostAckBeforeOrAfterCommit(t *testing.T) {
 			}
 			if delivery.Step(t.Context(), c, o, now) != nil || o.activated != 1 {
 				t.Fatal("terminal receipt replayed")
+			}
+		})
+	}
+}
+
+func (r *relay) replacePending() {
+	const next = "00000000-0000-4000-8000-000000000791"
+	r.slot.Receipt.Version, r.slot.Receipt.DeliveryID = 2, next
+	*r.slot.Offer.ExpectedVersion, r.slot.Offer.DeliveryID = 1, next
+	r.slot.Offer.Itmo.Sid = "synthetic-second"
+}
+
+func TestNewOfferAfterMissingACancellation(t *testing.T) {
+	c, r, o := setup(t)
+	r.lose = "before"
+	if delivery.Step(t.Context(), c, o, now) == nil || o.stage == nil {
+		t.Fatal("expected a staged login and a lost ACK")
+	}
+	old := o.pair
+	// Offline while the phone cancels, cleans up and submits a different offer.
+	r.replacePending()
+	o.authenticated.Version, o.authenticated.DeliveryID = 2, "00000000-0000-4000-8000-000000000791"
+	o.authenticated.Session.Sid = "synthetic-second"
+	r.lose = "after"
+	if delivery.Step(t.Context(), c, o, now) == nil || o.pair != old || o.activated != 0 ||
+		o.discarded != 1 || o.stage == nil || *o.stage != o.authenticated {
+		t.Fatal("the first stage should be replaced, not the current login")
+	}
+	r.lose = ""
+	if err := delivery.Step(t.Context(), c, o, now); err != nil {
+		t.Fatal(err)
+	}
+	if o.refreshes != 2 || o.activated != 1 || o.pair.Version != 2 || o.pair.Active != o.authenticated.Session ||
+		o.stage != nil || !slices.Equal(r.decisions, []string{"ACK", "ACK"}) {
+		t.Fatal("missed cancellation blocked a later delivery or replayed a login")
+	}
+}
+
+func TestConflictingOfferDoesNotDiscardAStage(t *testing.T) {
+	for name, change := range map[string]func(*relay){
+		"same version": func(r *relay) { r.slot.Offer.Itmo.Sid = "changed" },
+		"newer on another pairing": func(r *relay) {
+			r.replacePending()
+			r.slot.Offer.PairingID = connection
+		},
+		"newer with a different login": func(r *relay) {
+			r.replacePending()
+			r.me.Connection.Itmo.Sid = "other"
+		},
+		"same delivery id": func(r *relay) {
+			r.slot.Receipt.Version, *r.slot.Offer.ExpectedVersion = 2, 1
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, r, o := setup(t)
+			r.lose = "before"
+			if delivery.Step(t.Context(), c, o, now) == nil || o.stage == nil {
+				t.Fatal("expected a staged login")
+			}
+			stage := *o.stage
+			r.lose = ""
+			change(r)
+			if !errors.Is(delivery.Step(t.Context(), c, o, now), delivery.ErrStale) ||
+				o.stage == nil || *o.stage != stage || o.discarded != 0 || o.activated != 0 || len(r.decisions) != 1 {
+				t.Fatal("conflict overwrote a staged login")
 			}
 		})
 	}
