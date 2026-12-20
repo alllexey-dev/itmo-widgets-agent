@@ -102,14 +102,18 @@ another agent runs with this directory and `run` exits. Closing the listener rem
 - `internal/delivery` is the isolated recovery step for the
   [deferred sign-in pilot](https://github.com/alllexey-dev/itmo-widgets-backend/pull/101).
   It is not called by `run` or `pair`. Only the session owner can register a deliberately retained
-  protocol-2 pairing. `NewFileOwner` uses one encrypted login record in a dedicated test directory,
-  not a second file alongside the running agent's session. The tests supply the same in-memory
-  AES-256 key on every reopen. The owner uses Go's `cipher.NewGCMWithRandomNonce`, never writes
-  the key to disk and has no plaintext fallback. The pilot requires Unix file modes and directory
-  sync, so it is unavailable on Windows. A pending retry authenticates the offer again but reuses
-  the saved refresh result. A crash during refresh leaves only an attempt:
+  protocol-2 pairing. `CreateLocalOwner` installs the encrypted login (`session.json`) and a
+  random AES-256 storage key (`session.key`) in a private Unix directory, only after a fresh QR.
+  This is not the QR pairing key. The directory must have mode 0700 and both files 0600.
+  Use a dedicated test directory, never the running agent's. A copy of the whole directory
+  includes everything needed to read the login: protect backups like the login itself.
+  `OpenLocalOwner` never creates a key. A missing key requires a new QR, not automatic repair.
+  An interrupted first install can reuse a private key if no login exists. `FileOwner.Wipe`
+  removes only the matching login and key. No Windows support or plaintext fallback.
+  A pending retry authenticates the offer again but reuses the saved refresh result.
+  A crash during refresh leaves only an attempt:
   wait for cancellation or expiry, never repeat the refresh or acknowledge the attempt.
-  Integration still needs a local key store, a real verifier, independent account and session
+  Integration still needs a real verifier, independent account and session
   checks after refresh, and one writer shared by the service, QR renewal and logout.
   Run recovery before reporting the previous status. Never acknowledge an in-memory guess.
   If the acknowledgement response was lost, check the receipt and actual current session again.

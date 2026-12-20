@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"os"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
@@ -78,7 +79,12 @@ func (f fileFixture) reopen(t *testing.T) *fileFixture {
 	return &f
 }
 
-func fileSetup(t *testing.T) (*backend.Client, *relay, *fileFixture, *verifier) {
+func agentFiles(t *testing.T) state.Files {
+	t.Helper()
+	return state.Files{Dir: filepath.Join(t.TempDir(), "agent")}
+}
+
+func verifiedOffer(t *testing.T) (*backend.Client, *relay, *verifier) {
 	t.Helper()
 	if runtime.GOOS == "windows" {
 		t.Skip("the pilot requires Unix file modes and directory sync")
@@ -86,8 +92,15 @@ func fileSetup(t *testing.T) (*backend.Client, *relay, *fileFixture, *verifier) 
 	c, r, o := setup(t)
 	v := &verifier{proof: o.authenticated, packet: r.slot.Offer.SealedBlob,
 		offered: login(o.pair, o.authenticated.Session, "offered"), fresh: login(o.pair, o.authenticated.Session, "rotated")}
-	f := fileFixture{files: state.Files{Dir: t.TempDir()}, key: testKey(t), verifier: v, now: now}.reopen(t)
-	if err := f.Retain(o.pair, login(o.pair, o.pair.Active, "old")); err != nil {
+	return c, r, v
+}
+
+func fileSetup(t *testing.T) (*backend.Client, *relay, *fileFixture, *verifier) {
+	t.Helper()
+	c, r, v := verifiedOffer(t)
+	f := fileFixture{files: agentFiles(t), key: testKey(t), verifier: v, now: now}.reopen(t)
+	p := v.proof.Base
+	if err := f.Retain(p, login(p, p.Active, "old")); err != nil {
 		t.Fatal(err)
 	}
 	return c, r, f, v
@@ -318,7 +331,7 @@ func TestFileOwnerOnlyMutatesTheExactStage(t *testing.T) {
 
 func TestFileOwnerLateRefreshCannotOverwriteReplacement(t *testing.T) {
 	c, r, f, v := fileSetup(t)
-	replacement := fileFixture{files: state.Files{Dir: t.TempDir()}, key: f.key, verifier: v, now: now}.reopen(t)
+	replacement := fileFixture{files: agentFiles(t), key: f.key, verifier: v, now: now}.reopen(t)
 	p := v.proof.Base
 	p.PairingID = "00000000-0000-4000-8000-000000000999"
 	active := login(p, p.Active, "replacement")
@@ -341,7 +354,7 @@ func TestFileOwnerDoesNotAdoptOrRepairForeignFiles(t *testing.T) {
 	_, _, f, v := fileSetup(t)
 	p := v.proof.Base
 	active := login(p, p.Active, "old")
-	empty := fileFixture{files: state.Files{Dir: t.TempDir()}, key: testKey(t), verifier: v, now: now}.reopen(t)
+	empty := fileFixture{files: agentFiles(t), key: testKey(t), verifier: v, now: now}.reopen(t)
 	legacy, other := p, active
 	legacy.RetainedV2 = false
 	other.Isu++

@@ -6,8 +6,6 @@ import (
 	"crypto/cipher"
 	"encoding/json"
 	"errors"
-	"os"
-	"runtime"
 	"time"
 
 	"github.com/alllexey-dev/itmo-widgets-agent/internal/backend"
@@ -23,21 +21,25 @@ type Verifier interface {
 	Refresh(context.Context, state.Session) (state.Session, error)
 }
 
-// FileOwner owns a single login file in a dedicated directory. This is an
+// FileOwner owns one encrypted login in a dedicated directory. This is an
 // alternative to the running agent's session format, not a second copy.
 // The caller must serialize all writers, including renewal and logout.
 type FileOwner struct {
-	files    state.Files
+	files    loginStorage
 	verifier Verifier
 	now      func() time.Time
 	record   cipher.AEAD
 }
 
-// NewFileOwner requires the same external 32-byte local key on every open.
-// The owner neither generates nor persists it. The pilot requires Unix file
-// permissions and directory sync; it is not available on Windows.
+// NewFileOwner accepts an externally supplied key and does not persist it.
+// For the agent-local key use CreateLocalOwner and OpenLocalOwner.
+// The pilot requires Unix file permissions and directory sync.
 func NewFileOwner(files state.Files, key []byte, verifier Verifier, now func() time.Time) (*FileOwner, error) {
-	if runtime.GOOS == "windows" || files.Dir == "" || len(key) != 32 || verifier == nil || now == nil {
+	return newFileOwner(loginFiles(files), key, verifier, now)
+}
+
+func newFileOwner(files loginStorage, key []byte, verifier Verifier, now func() time.Time) (*FileOwner, error) {
+	if files == nil || len(key) != localKeySize || verifier == nil || now == nil {
 		return nil, errLocal
 	}
 	block, err := aes.NewCipher(key)
@@ -83,6 +85,10 @@ func (r loginRecord) valid() bool {
 	return r.Attempt.Base == p && r.Attempt.valid() && (r.Ready == nil || refreshed(*r.Ready, *r.Attempt))
 }
 
+func (r loginRecord) fresh(now time.Time) bool {
+	return r.valid() && r.Pair.Version == 0 && r.Active.ExpiresAt.After(now) && r.Active.RefreshExpiresAt.After(now)
+}
+
 // Retain initializes a fresh, explicitly retained pairing. Never infer one
 // from a legacy session or overwrite an existing or damaged record.
 func (o *FileOwner) Retain(p Pair, active state.Session) error {
@@ -90,26 +96,17 @@ func (o *FileOwner) Retain(p Pair, active state.Session) error {
 		return errLocal
 	}
 	r := loginRecord{Pair: p, Active: active}
-	now := o.now()
-	if !r.valid() || p.Version != 0 || !active.ExpiresAt.After(now) || !active.RefreshExpiresAt.After(now) {
+	if !r.fresh(o.now()) {
 		return ErrStale
 	}
-	if _, err := os.Lstat(o.files.SessionPath()); !errors.Is(err, os.ErrNotExist) {
-		return errLocal
-	}
-	return o.save(r)
+	return o.save(r, true)
 }
 
 func (o *FileOwner) load() (loginRecord, error) {
 	if o == nil || o.record == nil {
 		return loginRecord{}, errLocal
 	}
-	path := o.files.SessionPath()
-	info, err := os.Lstat(path)
-	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o077 != 0 {
-		return loginRecord{}, errLocal
-	}
-	sealed, err := os.ReadFile(path)
+	sealed, err := o.files.read()
 	if err != nil {
 		return loginRecord{}, errLocal
 	}
@@ -125,26 +122,14 @@ func (o *FileOwner) load() (loginRecord, error) {
 	return r, nil
 }
 
-func (o *FileOwner) save(r loginRecord) error {
+func (o *FileOwner) save(r loginRecord, create bool) error {
 	data, err := json.Marshal(r)
 	if err != nil {
 		return errLocal
 	}
 	sealed := o.record.Seal(nil, nil, data, nil)
 	clear(data)
-	if state.WriteAtomic(o.files.SessionPath(), sealed, 0o600) != nil {
-		return errLocal
-	}
-	// WriteAtomic syncs the file. Also persist the rename before refresh or ACK.
-	dir, err := os.Open(o.files.Dir)
-	if err != nil {
-		return errLocal
-	}
-	defer dir.Close()
-	if dir.Sync() != nil {
-		return errLocal
-	}
-	return nil
+	return o.files.publish(sealed, create)
 }
 
 func (o *FileOwner) State(ctx context.Context) (Pair, *Stage, error) {
@@ -212,7 +197,7 @@ func (o *FileOwner) VerifyAndStage(ctx context.Context, expected Stage, blob str
 		return err
 	}
 	r.Attempt = &proof
-	if err := o.save(r); err != nil {
+	if err := o.save(r, false); err != nil {
 		return err
 	}
 	fresh, err := o.verifier.Refresh(ctx, offered)
@@ -231,7 +216,7 @@ func (o *FileOwner) VerifyAndStage(ctx context.Context, expected Stage, blob str
 		return ErrStale
 	}
 	r.Ready = &fresh
-	return o.save(r)
+	return o.save(r, false)
 }
 
 func (o *FileOwner) Activate(ctx context.Context, s Stage, at time.Time) error {
@@ -249,7 +234,7 @@ func (o *FileOwner) Activate(ctx context.Context, s Stage, at time.Time) error {
 	}
 	p := r.Pair
 	p.Active, p.Version, p.ApprovedAt = s.Session, s.Version, at
-	return o.save(loginRecord{Pair: p, Active: *r.Ready})
+	return o.save(loginRecord{Pair: p, Active: *r.Ready}, false)
 }
 
 func (o *FileOwner) Discard(ctx context.Context, s Stage) error {
@@ -260,5 +245,5 @@ func (o *FileOwner) Discard(ctx context.Context, s Stage) error {
 	if err != nil {
 		return err
 	}
-	return o.save(loginRecord{Pair: r.Pair, Active: r.Active})
+	return o.save(loginRecord{Pair: r.Pair, Active: r.Active}, false)
 }
