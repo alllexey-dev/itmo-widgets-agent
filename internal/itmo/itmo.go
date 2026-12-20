@@ -20,7 +20,8 @@ import (
 )
 
 const (
-	DefaultTokenURL = "https://id.itmo.ru/auth/realms/itmo/protocol/openid-connect/token"
+	issuer          = "https://id.itmo.ru/auth/realms/itmo"
+	DefaultTokenURL = issuer + "/protocol/openid-connect/token"
 	DefaultBaseURL  = "https://my.itmo.ru"
 	clientID        = "student-personal-cabinet"
 	refusalPrefix   = "нельзя записать студента: "
@@ -74,8 +75,15 @@ func (c *Client) Session() *state.Session { return c.session }
 
 // Refresh exchanges the refresh token for a new token set and stores it.
 func (c *Client) Refresh(ctx context.Context) error {
+	_, err := c.refresh(ctx)
+	return err
+}
+
+// Keep the identity proof in memory only. An isolated delivery client checks
+// it before returning anything to the session owner.
+func (c *Client) refresh(ctx context.Context) (string, error) {
 	if c.session == nil {
-		return ErrNoSession
+		return "", ErrNoSession
 	}
 	form := url.Values{
 		"grant_type":    {"refresh_token"},
@@ -86,10 +94,11 @@ func (c *Client) Refresh(ctx context.Context) error {
 	}
 	status, body, err := c.postForm(ctx, c.TokenURL, form)
 	if err != nil {
-		return err
+		return "", err
 	}
+	defer clear(body)
 	if status >= 500 {
-		return &HTTPError{status}
+		return "", &HTTPError{status}
 	}
 	var wire struct {
 		Error            string `json:"error"`
@@ -101,14 +110,14 @@ func (c *Client) Refresh(ctx context.Context) error {
 	}
 	parseErr := json.Unmarshal(body, &wire)
 	if strings.TrimSpace(wire.Error) != "" {
-		return ErrSessionClosed
+		return "", ErrSessionClosed
 	}
 	if status/100 != 2 {
-		return &HTTPError{status}
+		return "", &HTTPError{status}
 	}
 	if parseErr != nil || wire.AccessToken == "" || wire.RefreshToken == "" || wire.IDToken == "" ||
 		wire.ExpiresIn < 0 || wire.RefreshExpiresIn < 0 {
-		return errors.New("ITMO.ID token answer is malformed")
+		return "", errors.New("ITMO.ID token answer is malformed")
 	}
 	now := c.Now()
 	next := state.Session{
@@ -123,9 +132,9 @@ func (c *Client) Refresh(ctx context.Context) error {
 	}
 	c.session = &next
 	if c.Save != nil {
-		return c.Save(next)
+		return "", c.Save(next)
 	}
-	return nil
+	return wire.IDToken, nil
 }
 
 // Logout ends this session at ITMO.ID: the OIDC logout with its refresh token ends exactly its sid, other sessions of

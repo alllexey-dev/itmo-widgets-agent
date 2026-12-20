@@ -108,8 +108,11 @@ another agent runs with this directory and `run` exits. Closing the listener rem
   Only `Target.OpenForRetention` can produce a `pair.Recipient` from a checked protocol-2
   claim. Match the pairing id, account and login before saving. Keep the receiver private
   key inside the encrypted record across restarts, cancellations and activations, but never
-  store the QR secret or link. A verifier still has to authenticate the sender, validate all
-  offer bindings and check the account and session independently after refresh.
+  store the QR secret or link. A verifier must authenticate the sender and validate all
+  offer bindings. Before reserving a refresh, `itmo.Client.PrepareDeliveryRefresh` loads
+  ITMO.ID's public keys from its fixed issuer endpoint. `DeliveryRefresh.Refresh` checks
+  the signed ID and access tokens with go-jose in isolation. Both must identify the
+  expected account, client and session. No active credentials or cookie jar are used.
   Use a dedicated test directory, never the running agent's. A copy of the whole directory
   includes everything needed to read the login: protect backups like the login itself.
   `OpenLocalOwner` never creates a key. A missing key requires a new QR, not automatic repair.
@@ -118,7 +121,8 @@ another agent runs with this directory and `run` exits. Closing the listener rem
   A pending retry authenticates the offer again but reuses the saved refresh result.
   A crash during refresh leaves only an attempt:
   wait for cancellation or expiry, never repeat the refresh or acknowledge the attempt.
-  Integration also needs one writer shared by the service, QR renewal and logout.
+  Integration still needs the sender verifier, an issuer compatibility check and one
+  writer shared by the service, QR renewal and logout.
   Run recovery before reporting the previous status. Never acknowledge an in-memory guess.
   If the acknowledgement response was lost, check the receipt and actual current session again.
   A receipt alone cannot establish that the account, pairing or login still matches.
