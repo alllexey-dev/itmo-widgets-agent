@@ -125,6 +125,10 @@ var ErrBundle = errors.New("the sealed session does not match this pairing")
 
 // Open decrypts the sealed bundle (enc || ciphertext, base64url) and checks that it belongs to this challenge.
 func (t *Target) Open(sealed, challengeID, kind string, now time.Time) (Bundle, error) {
+	return t.open(sealed, challengeID, kind, now, false)
+}
+
+func (t *Target) open(sealed, challengeID, kind string, now time.Time, retain bool) (Bundle, error) {
 	var b Bundle
 	id, err := ParseUUID(challengeID)
 	if err != nil {
@@ -138,6 +142,7 @@ func (t *Target) Open(sealed, challengeID, kind string, now time.Time) (Bundle, 
 	if err != nil {
 		return b, ErrBundle
 	}
+	defer clear(plain)
 	var wire wireBundle
 	if json.Unmarshal(plain, &wire) != nil || wire.V != 2 || wire.ClientID != backend.AgentClientID ||
 		!strings.EqualFold(wire.ChallengeID, challengeID) || wire.Kind != kind || wire.Isu <= 0 ||
@@ -146,6 +151,10 @@ func (t *Target) Open(sealed, challengeID, kind string, now time.Time) (Bundle, 
 	}
 	if age := now.Sub(wire.IssuedAt); age > maxBundleAge || age < -maxBundleAge {
 		return Bundle{}, fmt.Errorf("%w: issued too long ago", ErrBundle)
+	}
+	// Legacy QR handling ignores extra items. The delivery pilot is refresh-only.
+	if retain && len(wire.Itmo.Items) != 1 {
+		return Bundle{}, ErrBundle
 	}
 	b.Isu, b.Itmo.Sid, b.Itmo.ExpiresAt = wire.Isu, wire.Itmo.Sid, wire.Itmo.ExpiresAt
 	for _, item := range wire.Itmo.Items {

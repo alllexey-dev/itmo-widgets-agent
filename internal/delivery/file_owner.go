@@ -4,6 +4,8 @@ import (
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/ecdh"
+	"crypto/hpke"
 	"encoding/json"
 	"errors"
 	"time"
@@ -12,12 +14,20 @@ import (
 	"github.com/alllexey-dev/itmo-widgets-agent/internal/state"
 )
 
+// VerifiedRecipient is a checked QR claim (pair.Recipient), not a key supplied by Backend.
+type VerifiedRecipient interface {
+	RecipientKey(pairingID string, isu int64, active backend.SessionRef) (hpke.PrivateKey, error)
+}
+
+var recipientKEM = hpke.DHKEM(ecdh.X25519())
+
 // Verifier authenticates the sender and returns the binding from the offer,
-// not a copy of the expected metadata. Open must not refresh. Refresh uses
+// not a copy of the expected metadata. Possession of the public key alone
+// does not identify a sender. Open must not refresh. Refresh uses
 // only the offered login and independently verifies its account and sid.
 // Only ErrUnusable is definitive. There is deliberately no live implementation.
 type Verifier interface {
-	Open(context.Context, Pair, string) (Stage, state.Session, error)
+	Open(context.Context, Pair, hpke.PrivateKey, string) (Stage, state.Session, error)
 	Refresh(context.Context, state.Session) (state.Session, error)
 }
 
@@ -53,14 +63,16 @@ func newFileOwner(files loginStorage, key []byte, verifier Verifier, now func() 
 	return &FileOwner{files: files, verifier: verifier, now: now, record: record}, nil
 }
 
+// Receiver is the QR recipient key, not the key used to encrypt this record.
 // Attempt alone reserves a refresh that may already have rotated the login.
 // It lets a cancellation identify what to discard, never authorizes an ACK.
 // Only a matching Ready can be activated. The original offer is never saved.
 type loginRecord struct {
-	Pair    Pair           `json:"pair"`
-	Active  state.Session  `json:"active"`
-	Attempt *Stage         `json:"attempt,omitempty"`
-	Ready   *state.Session `json:"ready,omitempty"`
+	Pair     Pair           `json:"pair"`
+	Receiver []byte         `json:"receiver"`
+	Active   state.Session  `json:"active"`
+	Attempt  *Stage         `json:"attempt,omitempty"`
+	Ready    *state.Session `json:"ready,omitempty"`
 }
 
 func matches(s state.Session, isu int64, ref backend.SessionRef) bool {
@@ -75,7 +87,7 @@ func refreshed(s state.Session, binding Stage) bool {
 // Expired credentials must still be readable for cancellation or replacement.
 func (r loginRecord) valid() bool {
 	p := r.Pair
-	if !p.valid() || p.ApprovedAt.Location() != time.UTC || !sessionID.MatchString(p.Active.Sid) ||
+	if len(r.Receiver) != 32 || !p.valid() || p.ApprovedAt.Location() != time.UTC || !sessionID.MatchString(p.Active.Sid) ||
 		p.Active.ExpiresAt.IsZero() || p.Active.ExpiresAt.Location() != time.UTC || !matches(r.Active, p.ISU, p.Active) {
 		return false
 	}
@@ -85,20 +97,34 @@ func (r loginRecord) valid() bool {
 	return r.Attempt.Base == p && r.Attempt.valid() && (r.Ready == nil || refreshed(*r.Ready, *r.Attempt))
 }
 
-func (r loginRecord) fresh(now time.Time) bool {
-	return r.valid() && r.Pair.Version == 0 && r.Active.ExpiresAt.After(now) && r.Active.RefreshExpiresAt.After(now)
+func initialRecord(p Pair, active state.Session, recipient VerifiedRecipient, now time.Time) (loginRecord, error) {
+	if recipient == nil || p.Version != 0 || !active.ExpiresAt.After(now) || !active.RefreshExpiresAt.After(now) {
+		return loginRecord{}, ErrStale
+	}
+	key, err := recipient.RecipientKey(p.PairingID, p.ISU, p.Active)
+	if err != nil || key == nil || key.KEM().ID() != recipientKEM.ID() {
+		return loginRecord{}, ErrStale
+	}
+	data, err := key.Bytes()
+	r := loginRecord{Pair: p, Active: active, Receiver: data}
+	if err != nil || !r.valid() {
+		clear(data)
+		return loginRecord{}, ErrStale
+	}
+	return r, nil
 }
 
 // Retain initializes a fresh, explicitly retained pairing. Never infer one
 // from a legacy session or overwrite an existing or damaged record.
-func (o *FileOwner) Retain(p Pair, active state.Session) error {
+func (o *FileOwner) Retain(p Pair, active state.Session, recipient VerifiedRecipient) error {
 	if o == nil || o.record == nil {
 		return errLocal
 	}
-	r := loginRecord{Pair: p, Active: active}
-	if !r.fresh(o.now()) {
-		return ErrStale
+	r, err := initialRecord(p, active, recipient, o.now())
+	if err != nil {
+		return err
 	}
+	defer clear(r.Receiver)
 	return o.save(r, true)
 }
 
@@ -137,6 +163,7 @@ func (o *FileOwner) State(ctx context.Context) (Pair, *Stage, error) {
 		return Pair{}, nil, err
 	}
 	r, err := o.load()
+	clear(r.Receiver)
 	return r.Pair, r.Attempt, err
 }
 
@@ -161,14 +188,23 @@ func verificationError(err error) error {
 }
 
 func (o *FileOwner) VerifyAndStage(ctx context.Context, expected Stage, blob string) error {
-	p, attempt, err := o.State(ctx)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	initial, err := o.load()
 	if err != nil {
 		return err
 	}
+	defer clear(initial.Receiver)
+	p, attempt := initial.Pair, initial.Attempt
 	if p != expected.Base || !expected.usable(o.now()) || attempt != nil && *attempt != expected {
 		return ErrStale
 	}
-	proof, offered, err := o.verifier.Open(ctx, p, blob)
+	recipient, err := recipientKEM.NewPrivateKey(initial.Receiver)
+	if err != nil {
+		return errLocal
+	}
+	proof, offered, err := o.verifier.Open(ctx, p, recipient, blob)
 	if err != nil {
 		return verificationError(err)
 	}
@@ -234,7 +270,7 @@ func (o *FileOwner) Activate(ctx context.Context, s Stage, at time.Time) error {
 	}
 	p := r.Pair
 	p.Active, p.Version, p.ApprovedAt = s.Session, s.Version, at
-	return o.save(loginRecord{Pair: p, Active: *r.Ready}, false)
+	return o.save(loginRecord{Pair: p, Receiver: r.Receiver, Active: *r.Ready}, false)
 }
 
 func (o *FileOwner) Discard(ctx context.Context, s Stage) error {
@@ -245,5 +281,5 @@ func (o *FileOwner) Discard(ctx context.Context, s Stage) error {
 	if err != nil {
 		return err
 	}
-	return o.save(loginRecord{Pair: r.Pair, Active: r.Active}, false)
+	return o.save(loginRecord{Pair: r.Pair, Receiver: r.Receiver, Active: r.Active}, false)
 }

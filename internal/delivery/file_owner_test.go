@@ -3,6 +3,8 @@ package delivery_test
 import (
 	"bytes"
 	"context"
+	"crypto/ecdh"
+	"crypto/hpke"
 	"crypto/rand"
 	"errors"
 	"os"
@@ -18,6 +20,12 @@ import (
 	"github.com/alllexey-dev/itmo-widgets-agent/internal/state"
 )
 
+type qrFixture struct{}
+
+func (qrFixture) RecipientKey(string, int64, backend.SessionRef) (hpke.PrivateKey, error) {
+	return hpke.DHKEM(ecdh.X25519()).GenerateKey()
+}
+
 type verifier struct {
 	proof               delivery.Stage
 	packet              string
@@ -27,9 +35,9 @@ type verifier struct {
 	duringRefresh       func()
 }
 
-func (v *verifier) Open(_ context.Context, p delivery.Pair, packet string) (delivery.Stage, state.Session, error) {
+func (v *verifier) Open(_ context.Context, p delivery.Pair, recipient hpke.PrivateKey, packet string) (delivery.Stage, state.Session, error) {
 	v.opens++
-	if packet != v.packet || p != v.proof.Base {
+	if recipient == nil || packet != v.packet || p != v.proof.Base {
 		return delivery.Stage{}, state.Session{}, delivery.ErrUnusable
 	}
 	return v.proof, v.offered, v.openErr
@@ -100,7 +108,7 @@ func fileSetup(t *testing.T) (*backend.Client, *relay, *fileFixture, *verifier) 
 	c, r, v := verifiedOffer(t)
 	f := fileFixture{files: agentFiles(t), key: testKey(t), verifier: v, now: now}.reopen(t)
 	p := v.proof.Base
-	if err := f.Retain(p, login(p, p.Active, "old")); err != nil {
+	if err := f.Retain(p, login(p, p.Active, "old"), qrFixture{}); err != nil {
 		t.Fatal(err)
 	}
 	return c, r, f, v
@@ -147,7 +155,7 @@ func TestFileOwnerRequiresLocalKey(t *testing.T) {
 	}
 	_, _, o := setup(t)
 	var zero delivery.FileOwner
-	if zero.Retain(o.pair, login(o.pair, o.pair.Active, "old")) == nil {
+	if zero.Retain(o.pair, login(o.pair, o.pair.Active, "old"), qrFixture{}) == nil {
 		t.Fatal("zero-value owner accepted a login")
 	}
 	if entries, err := os.ReadDir(files.Dir); err != nil || len(entries) != 0 {
@@ -161,7 +169,7 @@ func TestFileOwnerWrongKeyCannotUseOrReplaceLogin(t *testing.T) {
 	checkLogin(t, f, p, nil)
 	wrong := fileFixture{files: f.files, key: testKey(t), verifier: v, now: now}.reopen(t)
 	if delivery.Step(t.Context(), c, wrong, now) == nil || r.reads != 0 || v.opens != 0 ||
-		wrong.Retain(p, login(p, p.Active, "replacement")) == nil {
+		wrong.Retain(p, login(p, p.Active, "replacement"), qrFixture{}) == nil {
 		t.Fatal("used or replaced a login without its local key")
 	}
 	checkLogin(t, f, p, nil)
@@ -335,7 +343,7 @@ func TestFileOwnerLateRefreshCannotOverwriteReplacement(t *testing.T) {
 	p := v.proof.Base
 	p.PairingID = "00000000-0000-4000-8000-000000000999"
 	active := login(p, p.Active, "replacement")
-	if err := replacement.Retain(p, active); err != nil {
+	if err := replacement.Retain(p, active, qrFixture{}); err != nil {
 		t.Fatal(err)
 	}
 	v.duringRefresh = func() {
@@ -358,20 +366,20 @@ func TestFileOwnerDoesNotAdoptOrRepairForeignFiles(t *testing.T) {
 	legacy, other := p, active
 	legacy.RetainedV2 = false
 	other.Isu++
-	if empty.Retain(legacy, active) == nil || empty.Retain(p, other) == nil {
+	if empty.Retain(legacy, active, qrFixture{}) == nil || empty.Retain(p, other, qrFixture{}) == nil {
 		t.Fatal("adopted a legacy or foreign login")
 	}
 	if _, err := os.Stat(empty.files.SessionPath()); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("invalid retention wrote a login")
 	}
-	if f.Retain(p, active) == nil {
+	if f.Retain(p, active, qrFixture{}) == nil {
 		t.Fatal("reinitialized an existing login")
 	}
 	for _, data := range []string{`{"refreshToken":"legacy"}`, `{"private`} {
 		if err := state.WriteAtomic(f.files.SessionPath(), []byte(data), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if _, _, err := f.State(t.Context()); err == nil || strings.Contains(err.Error(), "private") || f.Retain(p, active) == nil {
+		if _, _, err := f.State(t.Context()); err == nil || strings.Contains(err.Error(), "private") || f.Retain(p, active, qrFixture{}) == nil {
 			t.Fatal("foreign file used, disclosed or overwritten")
 		}
 	}
