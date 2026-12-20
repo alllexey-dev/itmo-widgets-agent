@@ -1,5 +1,5 @@
 // Package delivery implements one reconciliation step for a retained v2
-// pairing. It has no poller, credential storage, cryptography or sign-in.
+// pairing. It has no poller, offer verifier or sign-in.
 // Reconcile before publishing the old session status after a restart. Neither
 // an old receipt nor /client/me alone proves which pairing is still current.
 package delivery
@@ -180,11 +180,15 @@ func Step(ctx context.Context, c *backend.Client, owner Owner, now func() time.T
 	return finish(ctx, c, owner, expected, confirmed.Receipt, now)
 }
 
-func (s Stage) usable(now time.Time) bool {
+func (s Stage) valid() bool {
 	expiry := s.Session.ExpiresAt
-	return s.Version > s.Base.Version && s.Grant == backend.RefreshGrantID &&
+	return backend.ValidDeliveryID(s.DeliveryID) && s.Version > s.Base.Version && s.Grant == backend.RefreshGrantID &&
 		sessionID.MatchString(s.Session.Sid) && s.Session.Sid != s.Base.Active.Sid &&
-		expiry.Location() == time.UTC && expiry.After(now) && !expiry.After(now.Add(91*24*time.Hour)) && expiry.Nanosecond()%1000 == 0
+		expiry.Location() == time.UTC && !expiry.IsZero() && expiry.Nanosecond()%1000 == 0
+}
+
+func (s Stage) usable(now time.Time) bool {
+	return s.valid() && s.Session.ExpiresAt.After(now) && !s.Session.ExpiresAt.After(now.Add(91*24*time.Hour))
 }
 
 func finish(ctx context.Context, c *backend.Client, owner Owner, stage Stage, receipt backend.DeliveryReceipt, now func() time.Time) error {

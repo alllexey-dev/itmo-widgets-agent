@@ -102,8 +102,15 @@ another agent runs with this directory and `run` exits. Closing the listener rem
 - `internal/delivery` is the isolated recovery step for the
   [deferred sign-in pilot](https://github.com/alllexey-dev/itmo-widgets-backend/pull/101).
   It is not called by `run` or `pair`. Only the session owner can register a deliberately retained
-  protocol-2 pairing. Before integration the owner must verify the sealed offer, refresh in isolation
-  and atomically stage a checked successor without discarding the active login.
+  protocol-2 pairing. `NewFileOwner` uses one encrypted login record in a dedicated test directory,
+  not a second file alongside the running agent's session. The tests supply the same in-memory
+  AES-256 key on every reopen. The owner uses Go's `cipher.NewGCMWithRandomNonce`, never writes
+  the key to disk and has no plaintext fallback. The pilot requires Unix file modes and directory
+  sync, so it is unavailable on Windows. A pending retry authenticates the offer again but reuses
+  the saved refresh result. A crash during refresh leaves only an attempt:
+  wait for cancellation or expiry, never repeat the refresh or acknowledge the attempt.
+  Integration still needs a local key store, a real verifier, independent account and session
+  checks after refresh, and one writer shared by the service, QR renewal and logout.
   Run recovery before reporting the previous status. Never acknowledge an in-memory guess.
   If the acknowledgement response was lost, check the receipt and actual current session again.
   A receipt alone cannot establish that the account, pairing or login still matches.

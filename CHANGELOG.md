@@ -11,8 +11,8 @@
   production pairing are unchanged.
 - Pairing and QR renewal use protocol 2, with grants on the phone and My ITMO access in `status`.
   Existing sessions need no migration. An older phone may need an app update before scanning a new QR.
-- Prepare an isolated recovery step for a lost session acknowledgement. A missed cancellation
-  does not block the next offer for the same login. This pilot is not active in the agent.
+- Test recovery from an encrypted local record after a lost acknowledgement without refreshing twice.
+  A missed cancellation does not block the next offer for the same login. This pilot is not active in the agent.
   No new grants, key persistence or SSO. QR is still required for renewal.
 - Agents are no longer a closed beta: the README says how to start instead of asking to be added to a list. Needs
   Backend that opens agents to every user (alllexey-dev/itmo-widgets-backend#84); with an older Backend a user
