@@ -90,8 +90,9 @@ func ParseUUID(s string) ([16]byte, error) {
 
 // Bundle keeps only the requested item. No unrecognised credentials escape the decoder.
 type Bundle struct {
-	Isu  int64
-	Itmo struct {
+	Isu            int64
+	deliverySender []byte
+	Itmo           struct {
 		Sid              string
 		ExpiresAt        time.Time
 		RefreshToken     string
@@ -101,13 +102,14 @@ type Bundle struct {
 
 // The v2 payload uses the same QR, commitment, HPKE suite and info as protocol 1.
 type wireBundle struct {
-	V           int       `json:"v"`
-	ChallengeID string    `json:"challengeId"`
-	Kind        string    `json:"kind"`
-	ClientID    string    `json:"clientId"`
-	Isu         int64     `json:"isu"`
-	IssuedAt    time.Time `json:"issuedAt"`
-	Itmo        struct {
+	DeliverySender json.RawMessage `json:"deliverySender"`
+	V              int             `json:"v"`
+	ChallengeID    string          `json:"challengeId"`
+	Kind           string          `json:"kind"`
+	ClientID       string          `json:"clientId"`
+	Isu            int64           `json:"isu"`
+	IssuedAt       time.Time       `json:"issuedAt"`
+	Itmo           struct {
 		Sid       string    `json:"sid"`
 		ExpiresAt time.Time `json:"expiresAt"`
 		Items     []struct {
@@ -155,6 +157,16 @@ func (t *Target) open(sealed, challengeID, kind string, now time.Time, retain bo
 	// Legacy QR handling ignores extra items. The delivery pilot is refresh-only.
 	if retain && len(wire.Itmo.Items) != 1 {
 		return Bundle{}, ErrBundle
+	}
+	if retain {
+		var encoded string
+		if json.Unmarshal(wire.DeliverySender, &encoded) != nil || len(encoded) > 256 {
+			return Bundle{}, ErrBundle
+		}
+		b.deliverySender, err = b64.Strict().DecodeString(encoded)
+		if err != nil || b64.EncodeToString(b.deliverySender) != encoded || len(b.deliverySender) == 0 {
+			return Bundle{}, ErrBundle
+		}
 	}
 	b.Isu, b.Itmo.Sid, b.Itmo.ExpiresAt = wire.Isu, wire.Itmo.Sid, wire.Itmo.ExpiresAt
 	for _, item := range wire.Itmo.Items {

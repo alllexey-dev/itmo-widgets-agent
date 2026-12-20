@@ -14,7 +14,8 @@
 - Test recovery from an encrypted local record after a lost acknowledgement without refreshing twice.
   The isolated pilot keeps the verified QR receiver inside the encrypted record on Unix, with
   a separate local storage key beside it. A missing key never triggers automatic replacement.
-  After an isolated refresh the pilot checks the issuer, account and session of both signed tokens.
+  The pilot checks the signature of the paired phone before refreshing. After an isolated
+  refresh it checks the issuer, account and session of both signed tokens.
   The running agent is unchanged: QR is still required for renewal, with no new grants,
   retained QR key or SSO.
 - Agents are no longer a closed beta: the README says how to start instead of asking to be added to a list. Needs

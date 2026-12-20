@@ -5,6 +5,7 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/ecdh"
+	"crypto/ecdsa"
 	"crypto/hpke"
 	"encoding/json"
 	"errors"
@@ -17,19 +18,20 @@ import (
 // VerifiedRecipient is a checked QR claim (pair.Recipient), not a key supplied by Backend.
 type VerifiedRecipient interface {
 	RecipientKey(pairingID string, isu int64, active backend.SessionRef) (hpke.PrivateKey, error)
+	SenderPublicKey() []byte
 }
 
 var recipientKEM = hpke.DHKEM(ecdh.X25519())
 
 // Verifier authenticates the sender and returns the binding from the offer,
-// not a copy of the expected metadata. Possession of the public key alone
-// does not identify a sender. Open must not refresh. Refresh uses
-// only the offered login and independently verifies its account and sid.
-// Only ErrUnusable is definitive. There is deliberately no live implementation.
+// not a copy of the expected metadata. Only prepare a refresh for a verified
+// new offer. Neither opening nor preparing can rotate the login.
 type Verifier interface {
-	Open(context.Context, Pair, hpke.PrivateKey, string) (Stage, state.Session, error)
-	Refresh(context.Context, state.Session) (state.Session, error)
+	Open(context.Context, Pair, hpke.PrivateKey, *ecdsa.PublicKey, string) (Stage, state.Session, error)
+	Prepare(context.Context) (RefreshFunc, error)
 }
+
+type RefreshFunc func(context.Context, state.Session) (state.Session, error)
 
 // FileOwner owns one encrypted login in a dedicated directory. This is an
 // alternative to the running agent's session format, not a second copy.
@@ -70,9 +72,11 @@ func newFileOwner(files loginStorage, key []byte, verifier Verifier, now func() 
 type loginRecord struct {
 	Pair     Pair           `json:"pair"`
 	Receiver []byte         `json:"receiver"`
+	Sender   []byte         `json:"sender"`
 	Active   state.Session  `json:"active"`
 	Attempt  *Stage         `json:"attempt,omitempty"`
 	Ready    *state.Session `json:"ready,omitempty"`
+	Refused  bool           `json:"refused,omitempty"`
 }
 
 func matches(s state.Session, isu int64, ref backend.SessionRef) bool {
@@ -87,14 +91,15 @@ func refreshed(s state.Session, binding Stage) bool {
 // Expired credentials must still be readable for cancellation or replacement.
 func (r loginRecord) valid() bool {
 	p := r.Pair
-	if len(r.Receiver) != 32 || !p.valid() || p.ApprovedAt.Location() != time.UTC || !sessionID.MatchString(p.Active.Sid) ||
+	if len(r.Receiver) != 32 || parseSender(r.Sender) == nil || !p.valid() || p.ApprovedAt.Location() != time.UTC || !sessionID.MatchString(p.Active.Sid) ||
 		p.Active.ExpiresAt.IsZero() || p.Active.ExpiresAt.Location() != time.UTC || !matches(r.Active, p.ISU, p.Active) {
 		return false
 	}
 	if r.Attempt == nil {
-		return r.Ready == nil
+		return r.Ready == nil && !r.Refused
 	}
-	return r.Attempt.Base == p && r.Attempt.valid() && (r.Ready == nil || refreshed(*r.Ready, *r.Attempt))
+	return r.Attempt.Base == p && r.Attempt.valid() &&
+		(r.Ready == nil || !r.Refused && refreshed(*r.Ready, *r.Attempt))
 }
 
 func initialRecord(p Pair, active state.Session, recipient VerifiedRecipient, now time.Time) (loginRecord, error) {
@@ -106,7 +111,7 @@ func initialRecord(p Pair, active state.Session, recipient VerifiedRecipient, no
 		return loginRecord{}, ErrStale
 	}
 	data, err := key.Bytes()
-	r := loginRecord{Pair: p, Active: active, Receiver: data}
+	r := loginRecord{Pair: p, Active: active, Receiver: data, Sender: recipient.SenderPublicKey()}
 	if err != nil || !r.valid() {
 		clear(data)
 		return loginRecord{}, ErrStale
@@ -204,7 +209,7 @@ func (o *FileOwner) VerifyAndStage(ctx context.Context, expected Stage, blob str
 	if err != nil {
 		return errLocal
 	}
-	proof, offered, err := o.verifier.Open(ctx, p, recipient, blob)
+	proof, offered, err := o.verifier.Open(ctx, p, recipient, parseSender(initial.Sender), blob)
 	if err != nil {
 		return verificationError(err)
 	}
@@ -216,6 +221,9 @@ func (o *FileOwner) VerifyAndStage(ctx context.Context, expected Stage, blob str
 		return err
 	}
 	if r.Attempt != nil {
+		if r.Refused {
+			return ErrUnusable
+		}
 		// Even a process death between refresh and save must not cause
 		// a second refresh. In doubt wait for cancellation or expiry.
 		if r.Ready == nil {
@@ -229,6 +237,11 @@ func (o *FileOwner) VerifyAndStage(ctx context.Context, expected Stage, blob str
 	if !offered.RefreshExpiresAt.After(o.now()) {
 		return ErrUnusable
 	}
+	// No rotation has happened when key lookup fails. A retry is still safe.
+	refresh, err := o.verifier.Prepare(ctx)
+	if err != nil || refresh == nil {
+		return errLocal
+	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -236,19 +249,28 @@ func (o *FileOwner) VerifyAndStage(ctx context.Context, expected Stage, blob str
 	if err := o.save(r, false); err != nil {
 		return err
 	}
-	fresh, err := o.verifier.Refresh(ctx, offered)
-	if err != nil {
-		return verificationError(err)
-	}
-	now := o.now()
-	if !refreshed(fresh, proof) || !proof.usable(now) || !fresh.RefreshExpiresAt.After(now) || !fresh.AccessExpiresAt.After(now) {
-		return ErrStale
+	fresh, failure := refresh(ctx, offered)
+	if failure != nil && !errors.Is(failure, ErrUnusable) {
+		return errLocal
 	}
 	r, err = o.current(p, &proof)
 	if err != nil {
 		return err
 	}
-	if r.Ready != nil {
+	if r.Ready != nil || r.Refused {
+		return ErrStale
+	}
+	// A definitive refusal is not an interrupted rotation. An uncertain
+	// REJECT can be repeated after a restart without another refresh.
+	if failure != nil {
+		r.Refused = true
+		if err := o.save(r, false); err != nil {
+			return err
+		}
+		return ErrUnusable
+	}
+	now := o.now()
+	if !refreshed(fresh, proof) || !proof.usable(now) || !fresh.RefreshExpiresAt.After(now) || !fresh.AccessExpiresAt.After(now) {
 		return ErrStale
 	}
 	r.Ready = &fresh
@@ -270,7 +292,9 @@ func (o *FileOwner) Activate(ctx context.Context, s Stage, at time.Time) error {
 	}
 	p := r.Pair
 	p.Active, p.Version, p.ApprovedAt = s.Session, s.Version, at
-	return o.save(loginRecord{Pair: p, Receiver: r.Receiver, Active: *r.Ready}, false)
+	r.Pair, r.Active = p, *r.Ready
+	r.Attempt, r.Ready, r.Refused = nil, nil, false
+	return o.save(r, false)
 }
 
 func (o *FileOwner) Discard(ctx context.Context, s Stage) error {
@@ -281,5 +305,6 @@ func (o *FileOwner) Discard(ctx context.Context, s Stage) error {
 	if err != nil {
 		return err
 	}
-	return o.save(loginRecord{Pair: r.Pair, Receiver: r.Receiver, Active: r.Active}, false)
+	r.Attempt, r.Ready, r.Refused = nil, nil, false
+	return o.save(r, false)
 }
