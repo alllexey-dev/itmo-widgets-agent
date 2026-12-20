@@ -83,6 +83,7 @@ type relay struct {
 	register, reads int
 	lose            string
 	status          int
+	afterPost       func()
 }
 
 func setup(t *testing.T) (*backend.Client, *relay, *owner) {
@@ -143,18 +144,19 @@ func (r *relay) RoundTrip(req *http.Request) (*http.Response, error) {
 			return nil, errors.New("private-before")
 		}
 		if decision == "ACK" {
-			r.slot.Receipt.Phase = "ACKED"
-			r.me.Connection.Itmo = &r.slot.Offer.Itmo
-			r.me.Connection.ApprovedAt = now()
+			r.accept()
 		} else {
 			r.slot.Receipt.Phase = "CANCELLED"
+			r.slot.Offer = nil
 		}
-		r.slot.Offer = nil
 		if r.lose == "after" {
 			return nil, errors.New("private-after")
 		}
 	default:
 		r.t.Fatal("unexpected route")
+	}
+	if req.Method == http.MethodPost && r.afterPost != nil {
+		r.afterPost()
 	}
 	status := r.status
 	if status == 0 {
@@ -162,6 +164,13 @@ func (r *relay) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 	return &http.Response{StatusCode: status, Header: http.Header{"Cache-Control": {"no-store"}, "Location": {"https://elsewhere.invalid"}},
 		Body: io.NopCloser(strings.NewReader(`{"success":true,"data":` + data + `,"error":null}`))}, nil
+}
+
+func (r *relay) accept() {
+	r.slot.Receipt.Phase = "ACKED"
+	r.me.Connection.Itmo = &r.slot.Offer.Itmo
+	r.me.Connection.ApprovedAt = now()
+	r.slot.Offer = nil
 }
 
 func TestExplicitRegistrationRequiresRetainedCurrentV2Pair(t *testing.T) {

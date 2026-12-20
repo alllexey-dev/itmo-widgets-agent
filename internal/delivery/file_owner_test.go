@@ -248,6 +248,27 @@ func TestFileOwnerRecoversLostAckFromDisk(t *testing.T) {
 	}
 }
 
+func TestFileOwnerRefreshExcludesOnlyTheSameDirectory(t *testing.T) {
+	_, _, f, v := fileSetup(t)
+	c, r, independent, _ := fileSetup(t)
+	other := f.reopen(t)
+	v.duringRefresh = func() {
+		if f.Discard(t.Context(), v.proof) == nil || other.Discard(t.Context(), v.proof) == nil {
+			t.Fatal("discarded an in-flight rotation")
+		}
+		if delivery.Step(t.Context(), c, other, now) == nil || r.reads != 0 {
+			t.Fatal("competing step reached the relay during refresh")
+		}
+		if err := delivery.Step(t.Context(), c, independent, now); err != nil {
+			t.Fatal("blocked a different directory", err)
+		}
+	}
+	if err := f.VerifyAndStage(t.Context(), v.proof, v.packet); err != nil || v.refreshes != 1 {
+		t.Fatal("failed to stage the login", err)
+	}
+	checkLogin(t, f, v.proof.Base, &v.proof)
+}
+
 func TestFileOwnerComparesAuthenticatedAndRefreshedLogin(t *testing.T) {
 	for name, change := range map[string]func(*verifier){
 		"wrong version":     func(v *verifier) { v.proof.Version++ },

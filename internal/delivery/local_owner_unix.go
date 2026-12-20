@@ -33,6 +33,21 @@ func loginFiles(files state.Files) loginStorage {
 	return &localDirectory{path: filepath.Clean(files.Dir), login: filepath.Base(files.SessionPath())}
 }
 
+// The directory survives a login rename and key removal. A separate open
+// per operation also excludes other owners in this process. Close releases
+// the lock even after a crash, without a lock file to clean up.
+func (s *localDirectory) lock(create bool) (io.Closer, error) {
+	dir, err := s.open(create, false)
+	if err != nil {
+		return nil, err
+	}
+	if unix.Flock(int(dir.Fd()), unix.LOCK_EX|unix.LOCK_NB) != nil {
+		dir.Close()
+		return nil, errLocal
+	}
+	return dir, nil
+}
+
 func privateFile(dir *os.File, name string) (*os.File, os.FileInfo, error) {
 	fd, err := unix.Openat(int(dir.Fd()), name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
 	if err != nil {

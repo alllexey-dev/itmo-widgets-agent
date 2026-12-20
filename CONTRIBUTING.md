@@ -128,8 +128,13 @@ another agent runs with this directory and `run` exits. Closing the listener rem
   A definitive refusal survives a lost REJECT. Do not retry the rotation.
   A crash during refresh leaves only an attempt:
   wait for cancellation or expiry, never repeat the refresh or acknowledge the attempt.
-  Integration still needs an issuer compatibility check and one
-  writer shared by the service, QR renewal and logout.
+  Pass the `*FileOwner` directly to `Register` and `Step`. Each holds a nonblocking
+  lock on the private Unix directory from the first read through the server reply
+  and any local activation. Installation, direct updates and logout use the same
+  lock. A busy directory means retry later, never start another login. Exiting
+  releases the lock without leaving a lock file. Other `Owner` implementations and
+  wrappers must provide their own serialization. The running service and QR flow
+  do not use this pilot; integration and an issuer compatibility check are still needed.
   Run recovery before reporting the previous status. Never acknowledge an in-memory guess.
   If the acknowledgement response was lost, check the receipt and actual current session again.
   A receipt alone cannot establish that the account, pairing or login still matches.

@@ -2,12 +2,16 @@ package delivery_test
 
 import (
 	"bytes"
+	"context"
 	"errors"
+	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/alllexey-dev/itmo-widgets-agent/internal/delivery"
 	"github.com/alllexey-dev/itmo-widgets-agent/internal/state"
@@ -36,6 +40,150 @@ func requireAbsent(t *testing.T, path string) {
 	t.Helper()
 	if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("unexpected file or directory")
+	}
+}
+
+func TestLocalOwnerLogoutCannotInvalidateAnInFlightAck(t *testing.T) {
+	files := agentFiles(t)
+	c, r, v := verifiedOffer(t)
+	o := createLocal(t, files, v)
+	other, err := delivery.OpenLocalOwner(files, v, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The relay has accepted the candidate. Until the reply reaches the
+	// agent and it activates the login, the local pair still names the old one.
+	r.afterPost = func() {
+		done := make(chan error, 1)
+		go func() { done <- other.Wipe(v.proof.Base) }()
+		select {
+		case err := <-done:
+			if err == nil {
+				t.Error("logout erased the candidate while ACK was in flight")
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("logout waited for the in-flight request")
+		}
+	}
+	if err := delivery.Step(t.Context(), c, o, now); err != nil {
+		t.Fatalf("delivery ended in %s without local activation: %v", r.slot.Receipt.Phase, err)
+	}
+	current, attempt, err := o.State(t.Context())
+	if err != nil || current.Active != v.proof.Session || attempt != nil || v.refreshes != 1 || len(r.decisions) != 1 {
+		t.Fatal("wrong durable login after ACK")
+	}
+	if err := other.Wipe(current); err != nil {
+		t.Fatal("logout stayed blocked after the delivery", err)
+	}
+}
+
+func TestLocalOwnerRegistrationExcludesAnotherStep(t *testing.T) {
+	c, r, v := verifiedOffer(t)
+	files := agentFiles(t)
+	o := createLocal(t, files, v)
+	alias := filepath.Join(t.TempDir(), "alias")
+	if err := os.Symlink(filepath.Dir(files.Dir), alias); err != nil {
+		t.Fatal(err)
+	}
+	other, err := delivery.OpenLocalOwner(state.Files{Dir: filepath.Join(alias, "agent")}, v, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.afterPost = func() {
+		client, relay, _ := verifiedOffer(t)
+		if err := delivery.Step(t.Context(), client, other, now); err == nil || relay.reads != 0 {
+			t.Fatal("competing step reached the relay during registration")
+		}
+	}
+	if err := delivery.Register(t.Context(), c, o, now); err != nil || r.register != 1 {
+		t.Fatal("failed to register", err)
+	}
+}
+
+func TestLocalOwnerStateAndWipeOnTheSameOwner(t *testing.T) {
+	files := agentFiles(t)
+	_, _, v := verifiedOffer(t)
+	o := createLocal(t, files, v)
+	done := make(chan bool, 1)
+	go func() {
+		p, stage, err := o.State(t.Context())
+		done <- err != nil || p == v.proof.Base && stage == nil
+	}()
+	err := o.Wipe(v.proof.Base)
+	if !<-done {
+		t.Fatal("read an incomplete login during logout")
+	}
+	if err != nil && o.Wipe(v.proof.Base) != nil {
+		t.Fatal("could not retry logout after a concurrent read")
+	}
+	if _, _, err := o.State(t.Context()); err == nil {
+		t.Fatal("the wiped owner still returned a login")
+	}
+	if entries, err := os.ReadDir(files.Dir); err != nil || len(entries) != 0 {
+		t.Fatal("logout left a login, key or lock file behind")
+	}
+}
+
+func TestLocalOwnerCrashAfterAckReleasesTheDirectory(t *testing.T) {
+	const child = "IW_TEST_CRASH_AFTER_ACK"
+	c, r, v := verifiedOffer(t)
+	if os.Getenv(child) == "1" {
+		o, err := delivery.OpenLocalOwner(state.Files{Dir: "."}, v, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.afterPost = func() {
+			if r.slot.Receipt.Phase != "ACKED" {
+				t.Fatal("expected ACK")
+			}
+			_, _ = os.Stdout.Write([]byte{1})
+			_, _ = io.Copy(io.Discard, os.Stdin)
+			os.Exit(23) // End the process before activation, without running defers.
+		}
+		err = delivery.Step(t.Context(), c, o, now)
+		t.Fatal("delivery did not reach ACK", err)
+	}
+
+	files := agentFiles(t)
+	o := createLocal(t, files, v)
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	binary, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(ctx, binary, "-test.run=^TestLocalOwnerCrashAfterAckReleasesTheDirectory$")
+	cmd.Dir, cmd.Env = files.Dir, []string{child + "=1"}
+	ready, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stop, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	var signal [1]byte
+	_, readErr := io.ReadFull(ready, signal[:])
+	wipe := o.Wipe(v.proof.Base)
+	stop.Close()
+	var exit *exec.ExitError
+	if err := cmd.Wait(); !errors.As(err, &exit) || exit.ExitCode() != 23 || readErr != nil || signal[0] != 1 {
+		t.Fatal("child did not stop at the ACK", err)
+	}
+	if wipe == nil {
+		t.Fatal("logout erased another process's acknowledged login")
+	}
+	// Mirror the child's accepted ACK in the surviving process's relay.
+	r.accept()
+	if err := delivery.Step(t.Context(), c, o, now); err != nil {
+		t.Fatal("owner could not recover after process exit", err)
+	}
+	p, stage, err := o.State(t.Context())
+	if err != nil || stage != nil || p.Active != v.proof.Session || v.refreshes != 0 || len(r.decisions) != 0 {
+		t.Fatal("lost the login or repeated a refresh or ACK")
 	}
 }
 
