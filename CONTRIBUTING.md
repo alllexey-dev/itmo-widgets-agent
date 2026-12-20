@@ -108,8 +108,13 @@ another agent runs with this directory and `run` exits. Closing the listener rem
   Only `Target.OpenForRetention` can produce a `pair.Recipient` from a checked protocol-2
   claim. Match the pairing id, account and login before saving. Keep the receiver private
   key inside the encrypted record across restarts, cancellations and activations, but never
-  store the QR secret or link. A verifier must authenticate the sender and validate all
-  offer bindings. Before reserving a refresh, `itmo.Client.PrepareDeliveryRefresh` loads
+  store the QR secret or link. For a retained claim, `deliverySender` is the approved phone's
+  P-256 verification key (base64url of DER SubjectPublicKeyInfo). A claim without this key
+  is still usable in the ordinary QR flow but cannot enable background delivery.
+  `SignedOffers` checks the phone's signature against that key and returns the signed
+  account, approval, connection, pairing, delivery, version, login and refresh grant.
+  The file owner compares these with its state and the pending offer before contacting
+  the issuer. Before reserving a refresh, `itmo.Client.PrepareDeliveryRefresh` loads
   ITMO.ID's public keys from its fixed issuer endpoint. `DeliveryRefresh.Refresh` checks
   the signed ID and access tokens with go-jose in isolation. Both must identify the
   expected account, client and session. No active credentials or cookie jar are used.
@@ -119,15 +124,25 @@ another agent runs with this directory and `run` exits. Closing the listener rem
   An interrupted first install can reuse a private key if no login exists. `FileOwner.Wipe`
   removes only the matching login and key. No Windows support or plaintext fallback.
   A pending retry authenticates the offer again but reuses the saved refresh result.
+  After rotation, use the new credential's expiry, not the original item's.
+  A definitive refusal survives a lost REJECT. Do not retry the rotation.
   A crash during refresh leaves only an attempt:
   wait for cancellation or expiry, never repeat the refresh or acknowledge the attempt.
-  Integration still needs the sender verifier, an issuer compatibility check and one
+  Integration still needs an issuer compatibility check and one
   writer shared by the service, QR renewal and logout.
   Run recovery before reporting the previous status. Never acknowledge an in-memory guess.
   If the acknowledgement response was lost, check the receipt and actual current session again.
   A receipt alone cannot establish that the account, pairing or login still matches.
   If a newer pending offer superseded a cancellation while offline, discard only the old stage
   after confirming the same pairing and unchanged active login. Verify the new offer as usual.
+
+The pilot uses the QR HPKE suite with a separate context: the UTF-8 bytes of
+`itmo-widgets agent delivery v1`, a zero byte, the canonical connection UUID, a zero
+byte and the canonical pairing UUID. The plaintext is a JSON object with two
+unpadded base64url strings: `payload` (the phone's original UTF-8 JSON bytes) and
+`signature` (DER ECDSA with SHA-256 over context, a zero byte and those exact bytes).
+Do not reserialize before verification. Neither key comes from the renewed offer.
+
 - The phone picks the label of the agent's ITMO.ID session (`/activity` on id.itmo.ru) from the challenge's
   `platform` and its own «Выглядеть как обычный браузер» switch. The agent never signs in to ITMO.ID itself, so it
   has no label setting of its own; its User-Agent on refresh does not change the label.

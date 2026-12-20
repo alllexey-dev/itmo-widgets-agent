@@ -12,6 +12,7 @@ import (
 // the QR secret, link, claim token or the sign-in from the bundle.
 type Recipient struct {
 	key     hpke.PrivateKey
+	sender  []byte
 	pairing string
 	isu     int64
 	login   backend.SessionRef
@@ -31,10 +32,13 @@ func (t *Target) OpenForRetention(sealed, challengeID, kind string, now time.Tim
 		return Bundle{}, Recipient{}, err
 	}
 	return b, Recipient{
-		key: t.key, pairing: challengeID, isu: b.Isu,
+		key: t.key, sender: b.deliverySender, pairing: challengeID, isu: b.Isu,
 		login: backend.SessionRef{Sid: b.Itmo.Sid, ExpiresAt: b.Itmo.ExpiresAt},
 	}, nil
 }
+
+// SenderPublicKey is the phone's verification key from the encrypted QR claim.
+func (r Recipient) SenderPublicKey() []byte { return append([]byte(nil), r.sender...) }
 
 // RecipientKey lets the local owner retain the key only with this claim's login.
 func (r Recipient) RecipientKey(pairing string, isu int64, active backend.SessionRef) (hpke.PrivateKey, error) {

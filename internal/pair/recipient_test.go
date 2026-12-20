@@ -4,7 +4,11 @@ import (
 	"bytes"
 	"context"
 	"crypto/ecdh"
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/hpke"
+	"crypto/rand"
+	"crypto/x509"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -27,12 +31,23 @@ func verifiedClaim(t *testing.T, kind string) (pair.Recipient, delivery.Pair, []
 	if err != nil {
 		t.Fatal(err)
 	}
-	args := sealArgs{pk: target.PK, s: target.Secret, infoID: fake.ChallengeID, infoKind: kind,
+	signer, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spki, err := x509.MarshalPKIXPublicKey(&signer.PublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	args := sealArgs{senderKey: raw.EncodeToString(spki), pk: target.PK, s: target.Secret, infoID: fake.ChallengeID, infoKind: kind,
 		bundleID: fake.ChallengeID, bundleKind: kind, isu: 100001, issuedAt: fake.Now,
 		version: 2, clientID: backend.AgentClientID}
 	b, recipient, err := target.OpenForRetention(seal(t, args), fake.ChallengeID, kind, fake.Now)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if !bytes.Equal(recipient.SenderPublicKey(), spki) {
+		t.Fatal("missing verified phone key")
 	}
 	p := delivery.Pair{ISU: b.Isu, RetainedV2: true, PairingID: fake.ChallengeID,
 		ConnectionID: "00000000-0000-4000-8000-000000000123", ApprovedAt: fake.Now,
@@ -41,13 +56,14 @@ func verifiedClaim(t *testing.T, kind string) (pair.Recipient, delivery.Pair, []
 }
 
 func TestRetentionOnlyAcceptsTheSingleApprovedRefreshGrant(t *testing.T) {
+	valid, _, _, _ := verifiedClaim(t, pair.KindConnect)
 	target, err := pair.NewTarget()
 	if err != nil {
 		t.Fatal(err)
 	}
 	args := sealArgs{pk: target.PK, s: target.Secret, infoID: fake.ChallengeID, infoKind: pair.KindConnect,
 		bundleID: fake.ChallengeID, bundleKind: pair.KindConnect, isu: 100001, issuedAt: fake.Now,
-		version: 2, clientID: backend.AgentClientID,
+		version: 2, clientID: backend.AgentClientID, senderKey: raw.EncodeToString(valid.SenderPublicKey()),
 		items: []map[string]any{testItem(), {"grant": "other", "value": "extra", "expiresAt": "2026-11-06T06:00:00Z"}}}
 	sealed := seal(t, args)
 	if _, err := target.Open(sealed, fake.ChallengeID, pair.KindConnect, fake.Now); err != nil {
@@ -55,6 +71,14 @@ func TestRetentionOnlyAcceptsTheSingleApprovedRefreshGrant(t *testing.T) {
 	}
 	if _, _, err := target.OpenForRetention(sealed, fake.ChallengeID, pair.KindConnect, fake.Now); !errors.Is(err, pair.ErrBundle) {
 		t.Fatal("a wider claim could be retained")
+	}
+	args.items, args.senderKey = nil, ""
+	legacy := seal(t, args)
+	if _, err := target.Open(legacy, fake.ChallengeID, pair.KindConnect, fake.Now); err != nil {
+		t.Fatal("ordinary QR handling changed")
+	}
+	if _, _, err := target.OpenForRetention(legacy, fake.ChallengeID, pair.KindConnect, fake.Now); !errors.Is(err, pair.ErrBundle) {
+		t.Fatal("retained a QR without a phone verification key")
 	}
 }
 
@@ -93,7 +117,7 @@ func candidate(p delivery.Pair, ref backend.SessionRef) state.Session {
 		RefreshedAt: fake.Now}
 }
 
-func (v recipientProbe) Open(_ context.Context, p delivery.Pair, key hpke.PrivateKey, packet string) (delivery.Stage, state.Session, error) {
+func (v recipientProbe) Open(_ context.Context, p delivery.Pair, key hpke.PrivateKey, _ *ecdsa.PublicKey, packet string) (delivery.Stage, state.Session, error) {
 	plain, err := hpke.Open(key, hpke.HKDFSHA256(), hpke.ChaCha20Poly1305(), []byte(probeContext), []byte(packet))
 	if err != nil || p != v.stage.Base || string(plain) != "fixture" {
 		return delivery.Stage{}, state.Session{}, delivery.ErrUnusable
@@ -101,8 +125,8 @@ func (v recipientProbe) Open(_ context.Context, p delivery.Pair, key hpke.Privat
 	return v.stage, candidate(p, v.stage.Session), nil
 }
 
-func (v recipientProbe) Refresh(_ context.Context, in state.Session) (state.Session, error) {
-	return in, nil
+func (v recipientProbe) Prepare(context.Context) (delivery.RefreshFunc, error) {
+	return func(_ context.Context, in state.Session) (state.Session, error) { return in, nil }, nil
 }
 
 func TestReopenReceiverAfterCancellationAndActivation(t *testing.T) {

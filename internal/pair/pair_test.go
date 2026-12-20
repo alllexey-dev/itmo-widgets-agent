@@ -49,6 +49,7 @@ func senderCommitment(pk, s []byte) string {
 }
 
 type sealArgs struct {
+	senderKey   string
 	pk, s       []byte
 	infoID      string // challenge id bound in info
 	infoKind    string
@@ -86,10 +87,14 @@ func seal(t testing.TB, a sealArgs) string {
 		session["refreshToken"] = "SECRET-R0"
 		session["refreshExpiresAt"] = "2026-11-06T06:00:00Z"
 	}
-	plain, _ := json.Marshal(map[string]any{
+	payload := map[string]any{
 		"v": a.version, "challengeId": a.bundleID, "kind": a.bundleKind, "isu": a.isu, "issuedAt": a.issuedAt.Format(time.RFC3339),
 		"clientId": a.clientID, "itmo": session,
-	})
+	}
+	if a.senderKey != "" {
+		payload["deliverySender"] = a.senderKey
+	}
+	plain, _ := json.Marshal(payload)
 	pub, err := hpke.DHKEM(ecdh.X25519()).NewPublicKey(a.pk)
 	if err != nil {
 		t.Fatal(err)

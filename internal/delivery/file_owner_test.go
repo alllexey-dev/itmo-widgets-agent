@@ -4,8 +4,11 @@ import (
 	"bytes"
 	"context"
 	"crypto/ecdh"
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/hpke"
 	"crypto/rand"
+	"crypto/x509"
 	"errors"
 	"os"
 	"path/filepath"
@@ -22,6 +25,15 @@ import (
 
 type qrFixture struct{}
 
+func (qrFixture) SenderPublicKey() []byte {
+	private, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return nil
+	}
+	data, _ := x509.MarshalPKIXPublicKey(&private.PublicKey)
+	return data
+}
+
 func (qrFixture) RecipientKey(string, int64, backend.SessionRef) (hpke.PrivateKey, error) {
 	return hpke.DHKEM(ecdh.X25519()).GenerateKey()
 }
@@ -33,14 +45,21 @@ type verifier struct {
 	opens, refreshes    int
 	openErr, refreshErr error
 	duringRefresh       func()
+	preflightErr        error
+	preparations        int
 }
 
-func (v *verifier) Open(_ context.Context, p delivery.Pair, recipient hpke.PrivateKey, packet string) (delivery.Stage, state.Session, error) {
+func (v *verifier) Open(_ context.Context, p delivery.Pair, recipient hpke.PrivateKey, sender *ecdsa.PublicKey, packet string) (delivery.Stage, state.Session, error) {
 	v.opens++
-	if recipient == nil || packet != v.packet || p != v.proof.Base {
+	if sender == nil || recipient == nil || packet != v.packet || p != v.proof.Base {
 		return delivery.Stage{}, state.Session{}, delivery.ErrUnusable
 	}
 	return v.proof, v.offered, v.openErr
+}
+
+func (v *verifier) Prepare(context.Context) (delivery.RefreshFunc, error) {
+	v.preparations++
+	return v.Refresh, v.preflightErr
 }
 
 func (v *verifier) Refresh(_ context.Context, s state.Session) (state.Session, error) {
@@ -175,6 +194,26 @@ func TestFileOwnerWrongKeyCannotUseOrReplaceLogin(t *testing.T) {
 	checkLogin(t, f, p, nil)
 }
 
+func TestIssuerPreflightIsRetryableBeforeRotationAndUnneededAfterIt(t *testing.T) {
+	c, r, f, v := fileSetup(t)
+	v.preflightErr = errors.New("key set unavailable")
+	if err := delivery.Step(t.Context(), c, f, now); err == nil || v.refreshes != 0 || len(r.decisions) != 0 {
+		t.Fatal("reserved a login or decided before key lookup")
+	}
+	p := v.proof.Base
+	checkLogin(t, f, p, nil)
+	v.preflightErr = nil
+	r.lose = "before"
+	if err := delivery.Step(t.Context(), c, f, now); err == nil || v.refreshes != 1 || v.preparations != 2 {
+		t.Fatal("did not stage the login after recovery")
+	}
+	v.preflightErr = errors.New("key set unavailable again")
+	r.lose = ""
+	if err := delivery.Step(t.Context(), c, f.reopen(t), now); err != nil || v.refreshes != 1 || v.preparations != 2 {
+		t.Fatal("fetched keys or rotated the ready login again", err)
+	}
+}
+
 func TestFileOwnerRecoversLostAckFromDisk(t *testing.T) {
 	for _, loss := range []string{"before", "after"} {
 		t.Run(loss, func(t *testing.T) {
@@ -254,6 +293,26 @@ func TestFileOwnerCannotAcknowledgeUnsavedCredentials(t *testing.T) {
 	if delivery.Step(t.Context(), c, reopened, now) == nil || len(r.decisions) != 0 || v.refreshes != 1 {
 		t.Fatal("replayed the refresh after a failed save")
 	}
+}
+
+func TestFileOwnerRetainsARefusalUntilTheRelayAcceptsIt(t *testing.T) {
+	c, r, f, v := fileSetup(t)
+	v.refreshErr = delivery.ErrUnusable
+	r.lose = "before"
+	if err := delivery.Step(t.Context(), c, f, now); err == nil || v.refreshes != 1 || !slices.Equal(r.decisions, []string{"REJECT"}) {
+		t.Fatal("expected a lost refusal")
+	}
+	v.refreshErr = nil
+	r.lose = ""
+	owner := f.reopen(t)
+	if err := delivery.Step(t.Context(), c, owner, now); err != nil || v.refreshes != 1 ||
+		!slices.Equal(r.decisions, []string{"REJECT", "REJECT"}) {
+		t.Fatal("did not repeat just the refusal", err)
+	}
+	if err := delivery.Step(t.Context(), c, owner, now); err != nil {
+		t.Fatal(err)
+	}
+	checkLogin(t, owner, v.proof.Base, nil)
 }
 
 func TestFileOwnerIncompleteRefreshNeverAcknowledged(t *testing.T) {
