@@ -9,6 +9,7 @@ import (
 	"crypto/hpke"
 	"encoding/json"
 	"errors"
+	"sync"
 	"time"
 
 	"github.com/alllexey-dev/itmo-widgets-agent/internal/backend"
@@ -35,12 +36,33 @@ type RefreshFunc func(context.Context, state.Session) (state.Session, error)
 
 // FileOwner owns one encrypted login in a dedicated directory. This is an
 // alternative to the running agent's session format, not a second copy.
-// The caller must serialize all writers, including renewal and logout.
+// Operations fail without waiting if another writer owns the directory.
 type FileOwner struct {
+	mu       sync.Mutex
 	files    loginStorage
 	verifier Verifier
 	now      func() time.Time
 	record   cipher.AEAD
+}
+
+// A step uses one writer from its first read through the remote decision
+// and local activation. Its nested operations must not reacquire the lock.
+type fileWriter struct{ *FileOwner }
+
+func (o *FileOwner) withWriter(create bool, run func(Owner) error) error {
+	if o == nil || !o.mu.TryLock() {
+		return errLocal
+	}
+	defer o.mu.Unlock()
+	if o.files == nil {
+		return errLocal
+	}
+	dir, err := o.files.lock(create)
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	return run(fileWriter{o})
 }
 
 // NewFileOwner accepts an externally supplied key and does not persist it.
@@ -122,7 +144,7 @@ func initialRecord(p Pair, active state.Session, recipient VerifiedRecipient, no
 // Retain initializes a fresh, explicitly retained pairing. Never infer one
 // from a legacy session or overwrite an existing or damaged record.
 func (o *FileOwner) Retain(p Pair, active state.Session, recipient VerifiedRecipient) error {
-	if o == nil || o.record == nil {
+	if o == nil || o.now == nil {
 		return errLocal
 	}
 	r, err := initialRecord(p, active, recipient, o.now())
@@ -130,7 +152,7 @@ func (o *FileOwner) Retain(p Pair, active state.Session, recipient VerifiedRecip
 		return err
 	}
 	defer clear(r.Receiver)
-	return o.save(r, true)
+	return o.withWriter(true, func(Owner) error { return o.save(r, true) })
 }
 
 func (o *FileOwner) load() (loginRecord, error) {
@@ -163,7 +185,15 @@ func (o *FileOwner) save(r loginRecord, create bool) error {
 	return o.files.publish(sealed, create)
 }
 
-func (o *FileOwner) State(ctx context.Context) (Pair, *Stage, error) {
+func (o *FileOwner) State(ctx context.Context) (p Pair, stage *Stage, err error) {
+	err = o.withWriter(false, func(w Owner) error {
+		p, stage, err = w.State(ctx)
+		return err
+	})
+	return
+}
+
+func (o fileWriter) State(ctx context.Context) (Pair, *Stage, error) {
 	if err := ctx.Err(); err != nil {
 		return Pair{}, nil, err
 	}
@@ -193,6 +223,10 @@ func verificationError(err error) error {
 }
 
 func (o *FileOwner) VerifyAndStage(ctx context.Context, expected Stage, blob string) error {
+	return o.withWriter(false, func(w Owner) error { return w.VerifyAndStage(ctx, expected, blob) })
+}
+
+func (o fileWriter) VerifyAndStage(ctx context.Context, expected Stage, blob string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -278,6 +312,10 @@ func (o *FileOwner) VerifyAndStage(ctx context.Context, expected Stage, blob str
 }
 
 func (o *FileOwner) Activate(ctx context.Context, s Stage, at time.Time) error {
+	return o.withWriter(false, func(w Owner) error { return w.Activate(ctx, s, at) })
+}
+
+func (o fileWriter) Activate(ctx context.Context, s Stage, at time.Time) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -298,6 +336,10 @@ func (o *FileOwner) Activate(ctx context.Context, s Stage, at time.Time) error {
 }
 
 func (o *FileOwner) Discard(ctx context.Context, s Stage) error {
+	return o.withWriter(false, func(w Owner) error { return w.Discard(ctx, s) })
+}
+
+func (o fileWriter) Discard(ctx context.Context, s Stage) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}

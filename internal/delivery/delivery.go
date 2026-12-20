@@ -1,5 +1,5 @@
 // Package delivery implements one reconciliation step for a retained v2
-// pairing. It has no poller, offer verifier or sign-in.
+// pairing. It has no poller or sign-in.
 // Reconcile before publishing the old session status after a restart. Neither
 // an old receipt nor /client/me alone proves which pairing is still current.
 package delivery
@@ -83,8 +83,23 @@ func (p Pair) current(me backend.ClientMe) bool {
 	return refreshOnly(c.ItmoGrants) && *c.Itmo == p.Active && sessionID.MatchString(p.Active.Sid)
 }
 
+// Keep the directory locked across requests, not just individual writes:
+// after the final state check, logout must not erase a login being ACKed.
+func withWriter(owner Owner, run func(Owner) error) error {
+	if f, ok := owner.(interface {
+		withWriter(bool, func(Owner) error) error
+	}); ok {
+		return f.withWriter(false, run)
+	}
+	return run(owner)
+}
+
 // Register must only be invoked immediately after retaining a fresh QR claim.
 func Register(ctx context.Context, c *backend.Client, owner Owner, now func() time.Time) error {
+	return withWriter(owner, func(w Owner) error { return register(ctx, c, w, now) })
+}
+
+func register(ctx context.Context, c *backend.Client, owner Owner, now func() time.Time) error {
 	p, staged, err := owner.State(ctx)
 	if err != nil {
 		return errLocal
@@ -105,6 +120,10 @@ func Register(ctx context.Context, c *backend.Client, owner Owner, now func() ti
 // Step is safe to repeat after an uncertain ACK. No response alone, including
 // a successful ACK, authorises using a staged login.
 func Step(ctx context.Context, c *backend.Client, owner Owner, now func() time.Time) error {
+	return withWriter(owner, func(w Owner) error { return step(ctx, c, w, now) })
+}
+
+func step(ctx context.Context, c *backend.Client, owner Owner, now func() time.Time) error {
 	p, staged, err := owner.State(ctx)
 	if err != nil {
 		return errLocal
