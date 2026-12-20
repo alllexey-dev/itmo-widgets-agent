@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"errors"
+	"net/http"
 	"os"
 	"slices"
 	"strings"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/alllexey-dev/itmo-widgets-agent/internal/fake"
+	"github.com/alllexey-dev/itmo-widgets-agent/internal/state"
 )
 
 func TestUnpair(t *testing.T) {
@@ -69,6 +71,65 @@ func TestUnpair(t *testing.T) {
 				t.Fatal("My ITMO was called while unpairing")
 			}
 		})
+	}
+}
+
+func TestUnpairDoesNotRevokeOrEraseANewPairWhileWaitingForTheNetwork(t *testing.T) {
+	for _, step := range []string{"logout", "revoke", "orphan"} {
+		t.Run(step, func(t *testing.T) {
+			h := newHarness(t, true)
+			client := h.a.ITMO.HTTP
+			revokes := 1
+			if step == "revoke" {
+				client = h.a.Backend.HTTP
+			} else if step == "orphan" {
+				revokes = 0
+				if err := os.Remove(h.a.Files.TokenPath); err != nil {
+					t.Fatal(err)
+				}
+			}
+			const fresh = "iwc_replacement"
+			base := client.Transport
+			client.Transport = pairingTransport(func(req *http.Request) (*http.Response, error) {
+				resp, err := base.RoundTrip(req)
+				// A second terminal finishes disconnecting and claims another QR
+				// before the first command gets its response.
+				if err := h.a.Files.Wipe(); err != nil {
+					t.Fatal(err)
+				}
+				if err := h.a.Files.CreatePair(fresh, state.Session{Isu: 100002, Sid: "other", RefreshToken: "replacement"}); err != nil {
+					t.Fatal(err)
+				}
+				return resp, err
+			})
+			u, err := h.a.Unpair(h.ctx)
+			token, tokenErr := h.a.Files.Token()
+			s, _, ok, sessionErr := h.a.Files.Session()
+			if tokenErr != nil || token != fresh || !ok || sessionErr != nil || s.Sid != "other" {
+				t.Error("removed the replacement")
+			}
+			if h.b.SelfRevokes != revokes || u.Server != (revokes == 1) || !slices.Equal(h.f.LoggedOut(), []string{"SECRET-REFRESH-0"}) {
+				t.Error("did not target only the original connection")
+			}
+			if err == nil || strings.Contains(err.Error()+h.logs.String(), fresh) {
+				t.Error("missing or unsafe connection change warning")
+			}
+		})
+	}
+}
+
+func TestUnpairWhenTheServiceAlreadyRemovedTheRevokedPair(t *testing.T) {
+	h := newHarness(t, true)
+	base := h.a.Backend.HTTP.Transport
+	h.a.Backend.HTTP.Transport = pairingTransport(func(req *http.Request) (*http.Response, error) {
+		resp, err := base.RoundTrip(req)
+		if err := h.a.Files.Wipe(); err != nil {
+			t.Fatal(err)
+		}
+		return resp, err
+	})
+	if u, err := h.a.Unpair(h.ctx); err != nil || !u.Server || h.b.SelfRevokes != 1 {
+		t.Fatal("the service already cleaned up the same pairing")
 	}
 }
 

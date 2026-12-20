@@ -15,7 +15,7 @@ const (
 	inApp         = "Профиль -> «Устройства»"
 )
 
-// Unpaired is how `unpair` went; the token and the ITMO session are gone from this machine in every case.
+// Unpaired describes the original connection, never a later pairing.
 type Unpaired struct {
 	// Server: Backend revoked the connection now (200) or had already revoked it (401).
 	Server bool
@@ -44,21 +44,32 @@ func (u Unpaired) Message() string {
 }
 
 // Unpair ends the agent's own ITMO session (OIDC logout with its refresh token), asks Backend to revoke the
-// connection (DELETE /api/client/self), then deletes the token and the session here, whatever both answered.
+// connection (DELETE /api/client/self), then removes its local files even if the network failed.
 func (a *Agent) Unpair(ctx context.Context) (Unpaired, error) {
 	ctx, cancel := context.WithTimeout(ctx, unpairTimeout)
 	defer cancel()
+	// Logging out can take seconds. Never pick up a second terminal's new
+	// token as the target of the revoke while waiting for ITMO.ID.
+	token, tokenErr := a.Files.Token()
 	var u Unpaired
 	if u.ItmoErr = a.endSession(ctx); u.ItmoErr != nil {
 		a.Log.Warn("ending the ITMO session failed", "err", u.ItmoErr)
 	}
-	if token, err := a.Files.Token(); err == nil {
+	if tokenErr == nil {
 		u.Server, u.Err = classifyRevoke(a.Backend.WithToken(token).RevokeSelf(ctx))
-	} else if !errors.Is(err, os.ErrNotExist) {
-		a.Log.Warn("connection token unreadable, deleting it locally only", "err", err)
+	} else if !errors.Is(tokenErr, os.ErrNotExist) {
+		a.Log.Warn("connection token unreadable, deleting it locally only", "err", tokenErr)
 	}
 	if u.Err != nil {
 		a.Log.Warn("backend did not revoke the connection", "err", u.Err)
+	}
+	current, err := a.Files.Token()
+	if tokenErr == nil && errors.Is(err, os.ErrNotExist) {
+		// The service may already have handled its 401 and wiped the pair.
+		return u, nil
+	}
+	if current != token {
+		return u, errors.New("подключение изменилось, проверьте status и список устройств на телефоне")
 	}
 	return u, a.Files.Wipe()
 }
