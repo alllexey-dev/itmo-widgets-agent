@@ -274,8 +274,12 @@ func (a *Agent) pollFailed(ctx context.Context, err error, backoff *time.Duratio
 		lctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), unpairTimeout)
 		defer cancel()
 		if a.retained != nil {
-			if _, err := a.endRetained(lctx, a.Backend.Token, true); err != nil {
+			u, err := a.endRetained(lctx, a.Backend.Token, true)
+			if err != nil {
 				return 0, err
+			}
+			if errors.Is(u.ItmoErr, delivery.ErrUnverified) {
+				return 0, revokedWithFiles{errors.New(u.Message())}
 			}
 			return 0, ErrTokenRevoked
 		}

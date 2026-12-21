@@ -36,12 +36,14 @@ type runner struct {
 	logs      strings.Builder
 	logouts   int
 	refreshes int
+	onRevoke  func()
 }
 
 func newRunner(t *testing.T, c *backend.Client, r *relay, files state.Files) *runner {
 	t.Helper()
 	h := &runner{relay: r, token: c.Token, now: now()}
-	cfg := config.Config{BackendURL: config.DevBackendURL, StateDir: files.Dir, TokenFile: files.TokenPath, DevDelivery: true}
+	cfg := config.Config{BackendURL: config.DevBackendURL, StateDir: files.Dir, TokenFile: files.TokenPath,
+		DevDelivery: true, Features: map[string]bool{"sport": true}}
 	h.agent = agent.Build(cfg, backend.BuildInfo{Version: "test"}, slog.New(slog.NewJSONHandler(&h.logs, nil)), h.clock)
 	h.agent.Backend.HTTP.Transport = h
 	h.agent.ITMO.HTTP.Transport = h
@@ -88,6 +90,9 @@ func (h *runner) RoundTrip(req *http.Request) (*http.Response, error) {
 		}
 		return response(`{"success":true,"data":{"events":[],"nextCursor":0}}`), nil
 	case "DELETE /api/client/self":
+		if h.onRevoke != nil {
+			h.onRevoke()
+		}
 		return response(`{"success":true,"data":{}}`), nil
 	default:
 		return h.relay.RoundTrip(req)

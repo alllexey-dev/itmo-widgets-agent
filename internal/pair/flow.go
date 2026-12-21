@@ -86,10 +86,18 @@ func (f *Flow) Pair(ctx context.Context, renew bool) error {
 		kind = KindRenew
 		ch, err = f.Backend.WithToken(token).RenewPairing(ctx, commitment, grants)
 	case tokenErr == nil:
+		if retained != nil {
+			return errors.New("пилот уже подключён, обновите вход на телефоне или выполните unpair для нового подключения")
+		}
 		return ErrPaired
 	case !errors.Is(tokenErr, os.ErrNotExist):
 		return fmt.Errorf("токен агента не читается: %w", tokenErr)
 	default:
+		if retained != nil {
+			if _, err := os.Lstat(f.Files.SessionPath()); !errors.Is(err, os.ErrNotExist) {
+				return errors.New("здесь остались файлы входа. Проверьте отключение на телефоне и укажите новую пустую папку IW_STATE_DIR")
+			}
+		}
 		ch, err = f.connect(ctx, backend.ChallengeRequest{Kind: KindConnect, ClientID: backend.AgentClientID,
 			KeyCommitment: commitment, Name: f.Name, Version: f.Version, Platform: Platform(), Grants: grants})
 	}

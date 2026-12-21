@@ -31,6 +31,9 @@ func (r *Runtime) Connect(ctx context.Context, c *backend.Client, connectionID, 
 	}
 	p := Pair{RetainedV2: true, ConnectionID: connectionID, PairingID: pairingID, ApprovedAt: me.Connection.ApprovedAt,
 		ISU: offered.Isu, Active: backend.SessionRef{Sid: offered.Sid, ExpiresAt: offered.ExpiresAt}}
+	if !refreshOnly(me.Connection.ItmoGrants) {
+		return state.Session{}, ErrGrants
+	}
 	if !p.valid() || !p.current(me) || me.Connection.ItmoStatus == "closed" {
 		return state.Session{}, ErrStale
 	}

@@ -18,6 +18,8 @@ type loginStorage interface {
 	lock(create bool) (io.Closer, error)
 	localKey(create bool) ([]byte, error)
 	read() ([]byte, error)
+	token() (string, error)
+	removeToken() error
 	publish(sealed []byte, create bool) error
 	publishToken(token string) error
 	wipe() error

@@ -10,6 +10,11 @@ import (
 	"github.com/alllexey-dev/itmo-widgets-agent/internal/state"
 )
 
+// Keep exit code 3 without claiming that an unverified login was deleted.
+type revokedWithFiles struct{ error }
+
+func (revokedWithFiles) Unwrap() error { return ErrTokenRevoked }
+
 // The session owner alone may accept a new login. Never let a status call,
 // an event poll, keep-alive or observer publish or use an unresolved login.
 // Check only between polls and no more than once a minute when up to date.
@@ -36,9 +41,12 @@ func (a *Agent) reconcileDelivery(ctx context.Context, next *time.Time) error {
 		if ctx.Err() != nil {
 			break
 		}
-		if errors.Is(err, delivery.ErrQRRequired) {
+		if errors.Is(err, delivery.ErrQRRequired) || errors.Is(err, delivery.ErrGrants) {
 			a.st.LastError = err.Error()
 			a.saveState()
+			if errors.Is(err, delivery.ErrUnverified) {
+				return errors.New("не удалось проверить вход агента: выполните unpair, проверьте доступ на телефоне и подключите агент в новой пустой папке IW_STATE_DIR")
+			}
 			return err
 		}
 		if pause, stop := a.pollFailed(ctx, err, &backoff); stop != nil {
@@ -66,5 +74,9 @@ func (a *Agent) endRetained(ctx context.Context, token string, revoked bool) (Un
 			u.Server, u.Err = classifyRevoke(a.Backend.WithToken(token).RevokeSelf(ctx))
 		}
 	})
+	if errors.Is(err, delivery.ErrUnverified) {
+		u.ItmoErr = delivery.ErrUnverified
+		return u, nil
+	}
 	return u, err
 }

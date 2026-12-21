@@ -28,6 +28,7 @@ type Files struct {
 	// A retained login has a different owner. Readers use the active login
 	// from its authenticated record. Never route a write to the JSON path.
 	Retained interface {
+		Token() (string, error)
 		Session() (Session, int64, bool, error)
 	}
 }
@@ -146,6 +147,9 @@ func publish(path string, data []byte, perm os.FileMode, install func(tmp, path 
 }
 
 func (f Files) Token() (string, error) {
+	if f.Retained != nil {
+		return f.Retained.Token()
+	}
 	b, err := os.ReadFile(f.TokenPath)
 	if err != nil {
 		return "", err
@@ -265,12 +269,18 @@ func (f Files) Wipe() error {
 			errs = append(errs, err)
 		}
 	}
+	return errors.Join(append(errs, f.ResetLoginState())...)
+}
+
+// ResetLoginState preserves the event cursor and history. The caller has
+// already removed the appropriate credentials in its own storage format.
+func (f Files) ResetLoginState() error {
 	if s, err := f.State(); err == nil && (s.Watch != nil || s.SessionClosedMtime != 0 || s.SessionClosedBinding != "") {
 		s.Watch = nil
 		s.SessionClosedBinding, s.SessionClosedMtime = "", 0
-		errs = append(errs, f.SaveState(s))
+		return f.SaveState(s)
 	}
-	return errors.Join(errs...)
+	return nil
 }
 
 func (f Files) State() (State, error) {

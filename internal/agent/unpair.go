@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/alllexey-dev/itmo-widgets-agent/internal/backend"
+	"github.com/alllexey-dev/itmo-widgets-agent/internal/delivery"
 )
 
 const (
@@ -27,6 +28,14 @@ type Unpaired struct {
 
 // Message is the line for the user; with Err or ItmoErr set it is a warning.
 func (u Unpaired) Message() string {
+	if errors.Is(u.ItmoErr, delivery.ErrUnverified) {
+		server := "Сервер отозвал подключение."
+		if !u.Server {
+			server = "Не удалось подтвердить отзыв подключения на сервере."
+		}
+		return server + " Локальный токен удалён. Вход ИТМО проверить не удалось, файлы входа оставлены на месте. " +
+			"Проверьте отключение на телефоне: " + inApp + ". Для нового подключения укажите пустую папку IW_STATE_DIR."
+	}
 	var msg string
 	switch {
 	case u.Server:

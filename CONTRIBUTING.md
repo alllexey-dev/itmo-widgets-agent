@@ -184,6 +184,15 @@ After confirmation that the phone removed ITMO access (`/closed`), erase
 the login and keys. The Widgets token remains for `unpair`; reconnect with
 a fresh QR. A revoked connection instead drops the token as well.
 
+The pilot requires exactly one ITMO grant: My ITMO refresh. An absent or
+wider permission set stops the loop without advertising an active login.
+If the encrypted login or key is damaged, use only the separately checked
+connection token for revocation. A local error is not a server revocation.
+On an explicit `unpair` or a confirmed 401, remove only the same private
+token and reset the watch baseline. Never send an unverified login to the
+issuer or erase unknown login files. Check the connection on the phone
+and use a new, empty `IW_STATE_DIR` for another pilot pairing.
+
 ## Sport refusals
 
 Deploy [Backend #100](https://github.com/alllexey-dev/itmo-widgets-backend/pull/100) before releasing this agent.

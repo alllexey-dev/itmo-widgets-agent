@@ -233,7 +233,9 @@ func (a *App) status(ctx context.Context, loop *agent.Loop) (bool, error) {
 			return false, revoked()
 		case loopErr = <-done:
 			running = false
-			if revoked() != nil {
+			if revoked() != nil && a.Cfg.DevDelivery {
+				a.notice = loopErr.Error()
+			} else if revoked() != nil {
 				a.notice = "Агент отключён на сервере: токен и сессия ИТМО удалены с этой машины."
 			}
 		case <-tick.C:
@@ -319,6 +321,8 @@ func (a *App) statusFrame(l agent.Live, confirm, attached bool) string {
 		row(&b, "Сессия ИТМО", s+dim(fmt.Sprintf(", ISU %d, обновлена %s", r.Isu, ago(now, r.Refreshed))))
 	case r.Session == agent.SessionPending:
 		row(&b, "Сессия ИТМО", yellow("проверяем подтверждение нового входа"))
+	case r.Session == agent.SessionPaused:
+		row(&b, "Сессия ИТМО", yellow("использование входа приостановлено"))
 	case r.Session == agent.SessionDamaged && a.Cfg.DevDelivery:
 		row(&b, "Сессия ИТМО", red("не удалось прочитать вход, проверьте файлы пилота"))
 	case r.Session == agent.SessionClosed && a.Cfg.DevDelivery:

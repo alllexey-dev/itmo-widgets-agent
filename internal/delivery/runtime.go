@@ -3,6 +3,7 @@ package delivery
 import (
 	"context"
 	"errors"
+	"net/http"
 	"os"
 	"time"
 
@@ -23,12 +24,28 @@ type Runtime struct {
 // ErrUnsettled means a durable candidate is waiting for receipt recovery.
 var ErrUnsettled = errors.New("retained login awaiting confirmation")
 
+// ErrUnverified means we have no trusted ITMO credential to log out.
+// The separate connection token can still be revoked and removed.
+var ErrUnverified = errors.New("cannot verify the retained login")
+
+// ErrGrants is terminal for this refresh-only pilot. Do not silently drop
+// a grant the owner selected or continue without one the agent needs.
+var ErrGrants = errors.New("для пилота нужен только доступ к My ITMO без SSO, проверьте права на телефоне")
+
 func NewRuntime(files state.Files, verifier Verifier, now func() time.Time) *Runtime {
 	return &Runtime{files: files, verifier: verifier, now: now}
 }
 
+func (r *Runtime) Token() (string, error) {
+	storage := loginFiles(r.files)
+	if storage == nil {
+		return "", errLocal
+	}
+	return storage.token()
+}
+
 func (r *Runtime) matchesToken(token string) bool {
-	current, err := r.files.Token()
+	current, err := r.Token()
 	return token != "" && err == nil && current == token
 }
 
@@ -114,7 +131,7 @@ func (r *Runtime) Reconcile(ctx context.Context, c *backend.Client, beforeSwitch
 	}
 	o, err := OpenLocalOwner(r.files, r.verifier, r.now)
 	if err != nil {
-		return err
+		return r.checkRevocation(ctx, c, err)
 	}
 	return o.withWriter(false, func(w Owner) error {
 		if !r.matchesToken(c.Token) {
@@ -150,6 +167,9 @@ func (r *Runtime) Reconcile(ctx context.Context, c *backend.Client, beforeSwitch
 			}
 			return ErrQRRequired
 		}
+		if conn.Itmo != nil && !refreshOnly(conn.ItmoGrants) {
+			return ErrGrants
+		}
 		if errors.Is(stepErr, ErrStale) || !rec.Pair.current(me) || conn.ItmoStatus == "closed" {
 			return ErrStale
 		}
@@ -165,6 +185,30 @@ func (r *Runtime) Reconcile(ctx context.Context, c *backend.Client, beforeSwitch
 	})
 }
 
+// A damaged login is not a revocation. Check only a confirmed private
+// token, never the broken login, and never retry it against the issuer.
+func (r *Runtime) checkRevocation(ctx context.Context, c *backend.Client, openErr error) error {
+	storage := loginFiles(r.files)
+	if storage == nil {
+		return openErr
+	}
+	dir, err := storage.lock(false)
+	if err != nil {
+		return openErr
+	}
+	defer dir.Close()
+	if _, _, err := r.read(storage); err == nil {
+		return openErr
+	}
+	if token, err := storage.token(); err != nil || token != c.Token {
+		return ErrStale
+	}
+	if _, err := c.DeliveryMe(ctx); backend.StatusOf(err) == http.StatusUnauthorized {
+		return err
+	}
+	return errors.Join(ErrUnverified, ErrQRRequired)
+}
+
 // Logout excludes an ACK throughout logout, revocation and cleanup. The
 // phone owns the unused login, whether or not a decision was received.
 func (r *Runtime) Logout(token string, end func(state.Session)) error {
@@ -177,15 +221,17 @@ func (r *Runtime) Logout(token string, end func(state.Session)) error {
 		return err
 	}
 	defer dir.Close()
-	if !r.matchesToken(token) {
+	if current, err := storage.token(); err != nil || current != token {
 		return ErrStale
 	}
-	rec, ok, err := r.read(storage)
-	if err != nil {
-		return err
+	rec, ok, readErr := r.read(storage)
+	if !ok {
+		// Revocation still uses the original connection token. Never trust a
+		// refresh token or erase a login that could not be authenticated.
+		rec.Active = state.Session{}
 	}
 	end(rec.Active)
-	if !r.matchesToken(token) {
+	if current, err := storage.token(); err != nil || current != token {
 		return ErrStale
 	}
 	if ok {
@@ -193,5 +239,14 @@ func (r *Runtime) Logout(token string, end func(state.Session)) error {
 			return err
 		}
 	}
-	return r.files.Wipe()
+	if err := storage.removeToken(); err != nil {
+		return err
+	}
+	if err := r.files.ResetLoginState(); err != nil {
+		return err
+	}
+	if readErr != nil {
+		return ErrUnverified
+	}
+	return nil
 }

@@ -22,6 +22,7 @@ const (
 	SessionClosed
 	SessionDamaged
 	SessionPending
+	SessionPaused
 )
 
 // Report is what status shows, read from the files without any network call. It holds no secret.
@@ -61,6 +62,8 @@ func ReadReport(files state.Files) (Report, error) {
 		r.Session = SessionClosed
 	case !ok:
 		r.Session = SessionNone
+	case files.Retained != nil && st.LastError != "":
+		r.Session = SessionPaused
 	default:
 		r.Session, r.Isu, r.Refreshed, r.Expires = SessionOK, s.Isu, s.RefreshedAt, s.ExpiresAt
 		if sessionClosed(st, s, m) {
@@ -164,6 +167,7 @@ func Status(files state.Files, live *Live, server *Server, now time.Time, out io
 		SessionClosed:  "закрыта ИТМО (выполните renew)",
 		SessionDamaged: "файл повреждён (выполните renew)",
 		SessionPending: "проверяем подтверждение нового входа",
+		SessionPaused:  "использование входа приостановлено",
 	}[r.Session]
 	if r.Session == SessionNone && r.HasToken {
 		session = "нет (выполните renew)"
