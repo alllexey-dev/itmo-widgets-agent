@@ -83,7 +83,7 @@ func TestLoad(t *testing.T) {
 			name: "dev pairing flag from file",
 			file: "IW_BACKEND_URL=https://dev.widgets.alllexey.dev/\nIW_DEV_WATCH=1\n",
 			check: func(t *testing.T, c Config) {
-				if !c.DevWatch {
+				if c.WatchOrigin != DevBackendURL {
 					t.Fatal("dev watch grants were not requested")
 				}
 			},
@@ -93,12 +93,21 @@ func TestLoad(t *testing.T) {
 			file: "IW_BACKEND_URL=https://dev.widgets.alllexey.dev\nIW_DEV_WATCH=1\n",
 			env:  map[string]string{"IW_DEV_WATCH": "0"},
 			check: func(t *testing.T, c Config) {
-				if c.DevWatch {
+				if c.WatchOrigin != "" {
 					t.Fatal("file overrode the environment")
 				}
 			},
 		},
 		{name: "invalid dev flag", env: map[string]string{"IW_BACKEND_URL": DevBackendURL, "IW_DEV_WATCH": "yes"}, wantErr: "IW_DEV_WATCH"},
+		{name: "invalid watch flag", env: map[string]string{"IW_WATCH": "yes"}, wantErr: "IW_WATCH"},
+		{name: "invalid SSO flag", env: map[string]string{"IW_SSO": "yes", "IW_WATCH": "1"}, wantErr: "IW_SSO"},
+		{name: "SSO alone", env: map[string]string{"IW_SSO": "1"}, wantErr: "IW_SSO"},
+		{name: "SSO on custom backend", env: map[string]string{
+			"IW_WATCH": "1", "IW_SSO": "1", "IW_BACKEND_URL": DefaultBackendURL + ".example",
+		}, wantErr: "IW_SSO"},
+		{name: "dev flag alone cannot offer SSO", env: map[string]string{
+			"IW_DEV_WATCH": "1", "IW_SSO": "1", "IW_BACKEND_URL": DevBackendURL,
+		}, wantErr: "IW_SSO"},
 		{name: "unknown feature", env: map[string]string{"IW_FEATURES": "sport,marks"}, wantErr: "marks"},
 		{name: "bad file line", file: "IW_FEATURES\n", wantErr: "line 1"},
 		{

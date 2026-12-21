@@ -24,9 +24,9 @@ func (c *Client) WatchAccess(ctx context.Context, isu int64, sid string, now tim
 	}
 	conn := me.Connection
 	if isu <= 0 || sid == "" || me.Isu != isu || conn.ID == "" || conn.Client != "agent" ||
-		conn.RevokedAt != nil || conn.ClientID != "itmo-widgets-agent" ||
+		conn.RevokedAt != nil || conn.ClientID != AgentClientID ||
 		conn.Itmo == nil || conn.Itmo.Sid != sid || !conn.Itmo.ExpiresAt.After(now) ||
-		conn.ItmoStatus != "ok" || !slices.Contains(conn.ItmoGrants, "itmo:refresh:student-personal-cabinet") {
+		conn.ItmoStatus != "ok" || !slices.Contains(conn.ItmoGrants, RefreshGrantID) {
 		return nil, nil
 	}
 	var kinds []watch.Kind
@@ -39,6 +39,10 @@ func (c *Client) WatchAccess(ctx context.Context, isu int64, sid string, now tim
 			kinds = append(kinds, watch.Schedule)
 		case "watch:marks":
 			kinds = append(kinds, watch.Marks, watch.Sheets)
+		case "watch:bars":
+			if slices.Contains(conn.ItmoGrants, SSOGrantID) {
+				kinds = append(kinds, watch.Bars)
+			}
 		case "watch:qr":
 			kinds = append(kinds, watch.QR)
 		}
@@ -63,7 +67,7 @@ func (c *Client) Signal(ctx context.Context, kinds []watch.Kind) error {
 	}
 	for _, k := range kinds {
 		switch k {
-		case watch.Schedule, watch.Marks, watch.QR, watch.Sheets:
+		case watch.Schedule, watch.Marks, watch.QR, watch.Sheets, watch.Bars:
 			if !slices.Contains(body.Kinds, k) {
 				body.Kinds = append(body.Kinds, k)
 			}

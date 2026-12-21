@@ -22,12 +22,13 @@ const (
 )
 
 type Config struct {
-	BackendURL string
-	StateDir   string
-	TokenFile  string
-	Name       string
-	Features   map[string]bool
-	DevWatch   bool // request optional watch permissions on new dev pairings only
+	BackendURL  string
+	StateDir    string
+	TokenFile   string
+	Name        string
+	Features    map[string]bool
+	WatchOrigin string // exact server for an explicit watch request on a new pairing
+	OfferSSO    bool   // ask whether to include a separate optional ITMO.ID grant for BARS
 	// UI is "auto" (a screen on a terminal, plain logs otherwise), "tui" or "plain".
 	UI       string
 	LogLevel slog.Level
@@ -63,14 +64,28 @@ func Load(getenv func(string) string) (Config, error) {
 	if err := checkBackendURL(cfg.BackendURL); err != nil {
 		return Config{}, err
 	}
-	if cfg.BackendURL == DevBackendURL {
-		switch get("IW_DEV_WATCH", "0") {
+	if cfg.BackendURL == DefaultBackendURL || cfg.BackendURL == DevBackendURL {
+		flag := "IW_WATCH"
+		if cfg.BackendURL == DevBackendURL && get(flag, "") == "" {
+			flag = "IW_DEV_WATCH"
+		}
+		switch get(flag, "0") {
 		case "0":
 		case "1":
-			cfg.DevWatch = true
+			cfg.WatchOrigin = cfg.BackendURL
 		default:
-			return Config{}, errors.New("IW_DEV_WATCH must be 0 or 1")
+			return Config{}, fmt.Errorf("%s must be 0 or 1", flag)
 		}
+	}
+	switch get("IW_SSO", "0") {
+	case "0":
+	case "1":
+		if cfg.WatchOrigin == "" || get("IW_WATCH", "0") != "1" {
+			return Config{}, errors.New("IW_SSO requires IW_WATCH=1 on the official Backend")
+		}
+		cfg.OfferSSO = true
+	default:
+		return Config{}, errors.New("IW_SSO must be 0 or 1")
 	}
 	if cfg.Name, err = cleanName(cfg.Name); err != nil {
 		return Config{}, err

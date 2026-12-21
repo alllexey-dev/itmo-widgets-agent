@@ -201,6 +201,6 @@ func (old checkpoint) observe(next checkpoint) checkpoint {
 		old.EmptyHeld = true
 		return old
 	}
-	next.Pending = old.Pending || changed
+	next.Pending = old.Pending || next.Pending || changed
 	return next
 }

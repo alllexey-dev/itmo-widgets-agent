@@ -31,8 +31,9 @@ type Report struct {
 	Session   SessionState `json:"session"`
 	Isu       int64        `json:"isu,omitempty"`
 	// Refreshed is the last ITMO.ID refresh; Expires is when the session ends at ITMO.ID, whatever the refreshes.
-	Refreshed time.Time `json:"refreshed"`
-	Expires   time.Time `json:"expires"`
+	Refreshed  time.Time `json:"refreshed"`
+	Expires    time.Time `json:"expires"`
+	SSOExpires time.Time `json:"ssoExpires,omitzero"`
 	// Events and Sport are newest first.
 	Events []state.EventRecord  `json:"events"`
 	Sport  []state.SportAttempt `json:"sport"`
@@ -57,6 +58,8 @@ func ReadReport(files state.Files) (Report, error) {
 		r.Session, r.Isu, r.Refreshed, r.Expires = SessionOK, s.Isu, s.RefreshedAt, s.ExpiresAt
 		if sessionClosed(st, s, m) {
 			r.Session = SessionClosed
+		} else if s.SSO != nil {
+			r.SSOExpires = s.SSO.ExpiresAt
 		}
 	}
 	return r, nil
@@ -181,6 +184,13 @@ func Status(files state.Files, live *Live, server *Server, now time.Time, out io
 			strings.Join(granted, ", "))
 		if slices.Contains(server.Me.Connection.ItmoGrants, backend.RefreshGrantID) {
 			fmt.Fprintln(out, "Доступ ИТМО: My ITMO")
+		}
+		if slices.Contains(server.Me.Connection.ItmoGrants, backend.SSOGrantID) {
+			if r.SSOExpires.After(now) {
+				fmt.Fprintf(out, "Отдельный вход ITMO.ID (SSO): до %s\n", r.SSOExpires.Local().Format("02.01.2006 15:04"))
+			} else {
+				fmt.Fprintln(out, "Отдельный вход ITMO.ID (SSO): недоступен")
+			}
 		}
 	}
 	fmt.Fprintf(out, "Сессия ИТМО: %s\n", session)

@@ -204,6 +204,66 @@ func TestOneGradeGrantRefreshesOnlySelectedInputsAndSurvivesRestart(t *testing.T
 	})
 }
 
+func TestBarsRequiresBothTheLocalLoginAndTheCurrentPermission(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := setupWatch(t)
+		a := w.a
+		defer a.stopWatch(false)
+		a.Backend.BaseURL = config.DefaultBackendURL
+		// Revocation is seen by minute 11 even at maximum jitter. Re-enable
+		// only after expiry, not halfway through a possible polling window.
+		item := &state.SingleSignOn{Value: "synthetic-only", ExpiresAt: w.now().Add(11*time.Minute + 30*time.Second)}
+		grant := true
+		calls := 0
+		a.Backend.HTTP.Transport = watchTransport(func(req *http.Request) (int, string) {
+			w.mu.Lock()
+			defer w.mu.Unlock()
+			if req.URL.Path != "/api/client/me" || req.Header.Get("Cookie") != "" {
+				t.Error("unexpected request to Backend")
+				return 403, ""
+			}
+			return 200, fmt.Sprintf(`{"success":true,"data":{"isu":123456,"connection":{
+				"id":"c1","client":"agent","clientId":"itmo-widgets-agent","itmoStatus":"ok",
+				"itmoGrants":["itmo:refresh:student-personal-cabinet","itmo:sso"],
+				"itmo":{"sid":"synthetic-sid","expiresAt":"2026-12-20T10:00:00Z"},
+				"scopes":[{"scope":{"id":"watch:bars"},"granted":%t}]}}}`, grant)
+		})
+		a.ITMO.HTTP.Transport = budget.NewWithWatch(watchTransport(func(req *http.Request) (int, string) {
+			w.mu.Lock()
+			defer w.mu.Unlock()
+			calls++
+			if req.URL.Host != "id.itmo.ru" || req.Header.Get("Authorization") != "" ||
+				req.Header.Get("Cookie") != "KEYCLOAK_IDENTITY=synthetic-only" {
+				t.Error("misdirected BARS request")
+			}
+			return 401, ""
+		}), 60, 60, time.Hour, w.now)
+		a.updateWatch(t.Context(), false)
+		synctest.Wait()
+		if calls != 0 {
+			t.Fatal("no session, no BARS access")
+		}
+		a.stopWatch(false)
+		a.ITMO.Session().SSO = item
+		grant = false
+		a.updateWatch(t.Context(), false)
+		synctest.Wait()
+		if calls != 0 {
+			t.Fatal("SSO alone must not read BARS")
+		}
+		w.next(6*time.Minute, func() { grant = true })
+		if calls != 1 {
+			t.Fatal("authorized source did not run")
+		}
+		w.next(6*time.Minute, func() { grant = false })
+		w.next(6*time.Minute, func() { grant = true })
+		w.next(6*time.Minute, func() {})
+		if calls != 1 {
+			t.Fatal("an expired login or removed permission triggered another read")
+		}
+	})
+}
+
 // Use the very same running observer through a complete series of edits made on a phone.
 func TestOneAgentAcrossPlanEdits(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {

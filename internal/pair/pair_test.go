@@ -211,6 +211,7 @@ func (s *syncBuffer) String() string {
 var linkRE = regexp.MustCompile(`/pair#v1\.([A-Z0-9]{8})\.([A-Za-z0-9_-]{43})\.([A-Za-z0-9_-]{22})`)
 
 type world struct {
+	items []map[string]any
 	b     *fake.Backend
 	f     *fake.ITMO
 	out   *syncBuffer
@@ -266,7 +267,7 @@ func (w *world) phone(t *testing.T, kind string, isu int64, expired bool) {
 			t.Error("a verification code shown")
 		}
 		sealed := seal(t, sealArgs{pk: pk, s: s, infoID: fake.ChallengeID, infoKind: kind, bundleID: fake.ChallengeID,
-			bundleKind: kind, isu: isu, issuedAt: fake.Now, version: 2, clientID: "itmo-widgets-agent"})
+			bundleKind: kind, isu: isu, issuedAt: fake.Now, version: 2, clientID: "itmo-widgets-agent", items: w.items})
 		token := `null`
 		if kind == pair.KindConnect {
 			token = `"` + fake.AgentToken + `"`

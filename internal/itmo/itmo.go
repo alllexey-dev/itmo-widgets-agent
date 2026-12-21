@@ -120,16 +120,17 @@ func (c *Client) refresh(ctx context.Context) (string, error) {
 		return "", errors.New("ITMO.ID token answer is malformed")
 	}
 	now := c.Now()
-	next := state.Session{
-		Isu:              c.session.Isu,
-		Sid:              c.session.Sid,
-		ExpiresAt:        c.session.ExpiresAt,
-		RefreshToken:     wire.RefreshToken,
-		RefreshExpiresAt: now.Add(time.Duration(wire.RefreshExpiresIn) * time.Second),
-		AccessToken:      wire.AccessToken,
-		AccessExpiresAt:  now.Add(time.Duration(wire.ExpiresIn) * time.Second),
-		RefreshedAt:      now,
+	// A refresh rotates only the My ITMO token set. Never extend the separate
+	// SSO lifetime or send its value in a refresh request.
+	next := *c.session
+	if next.SSO != nil && !now.Before(next.SSO.ExpiresAt) {
+		next.SSO = nil
 	}
+	next.RefreshToken = wire.RefreshToken
+	next.RefreshExpiresAt = now.Add(time.Duration(wire.RefreshExpiresIn) * time.Second)
+	next.AccessToken = wire.AccessToken
+	next.AccessExpiresAt = now.Add(time.Duration(wire.ExpiresIn) * time.Second)
+	next.RefreshedAt = now
 	c.session = &next
 	if c.Save != nil {
 		return "", c.Save(next)
