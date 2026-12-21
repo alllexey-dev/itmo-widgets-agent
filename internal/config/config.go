@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -29,6 +30,7 @@ type Config struct {
 	Features    map[string]bool
 	WatchOrigin string // exact server for an explicit watch request on a new pairing
 	OfferSSO    bool   // ask whether to include a separate optional ITMO.ID grant for BARS
+	DevDelivery bool   // separate dev-only retained pairing, never an upgrade of a regular login
 	// UI is "auto" (a screen on a terminal, plain logs otherwise), "tui" or "plain".
 	UI       string
 	LogLevel slog.Level
@@ -87,6 +89,21 @@ func Load(getenv func(string) string) (Config, error) {
 	default:
 		return Config{}, errors.New("IW_SSO must be 0 or 1")
 	}
+	switch get("IW_DEV_DELIVERY", "0") {
+	case "0":
+	case "1":
+		if !deliverySupported() || cfg.BackendURL != DevBackendURL || cfg.OfferSSO ||
+			!filepath.IsAbs(getenv("IW_STATE_DIR")) || get("IW_AGENT_TOKEN_FILE", "") != "" {
+			return Config{}, errors.New("IW_DEV_DELIVERY requires Unix, the dev Backend, an explicit absolute IW_STATE_DIR, no custom token file and no SSO")
+		}
+		// Isolate all files, including the control socket and poll history.
+		// Switching the flag never adopts, rewrites or removes a regular login.
+		cfg.DevDelivery = true
+		cfg.StateDir = filepath.Join(dir, "dev-delivery")
+		cfg.TokenFile = filepath.Join(cfg.StateDir, "agent-token")
+	default:
+		return Config{}, errors.New("IW_DEV_DELIVERY must be 0 or 1")
+	}
 	if cfg.Name, err = cleanName(cfg.Name); err != nil {
 		return Config{}, err
 	}
@@ -100,6 +117,10 @@ func Load(getenv func(string) string) (Config, error) {
 		return Config{}, errors.New("IW_LOG_LEVEL must be debug, info, warn or error")
 	}
 	return cfg, nil
+}
+
+func deliverySupported() bool {
+	return runtime.GOOS == "linux" || runtime.GOOS == "darwin" || runtime.GOOS == "freebsd"
 }
 
 // DefaultStateDir is /data in the container, else the user's config directory.

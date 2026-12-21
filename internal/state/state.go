@@ -25,7 +25,15 @@ const (
 type Files struct {
 	Dir       string
 	TokenPath string
+	// A retained login has a different owner. Readers use the active login
+	// from its authenticated record. Never route a write to the JSON path.
+	Retained interface {
+		Token() (string, error)
+		Session() (Session, int64, bool, error)
+	}
 }
+
+var errRetained = errors.New("retained login requires its owner")
 
 func (f Files) SessionPath() string { return filepath.Join(f.Dir, "session.json") }
 func (f Files) StatePath() string   { return filepath.Join(f.Dir, "state.json") }
@@ -139,6 +147,9 @@ func publish(path string, data []byte, perm os.FileMode, install func(tmp, path 
 }
 
 func (f Files) Token() (string, error) {
+	if f.Retained != nil {
+		return f.Retained.Token()
+	}
 	b, err := os.ReadFile(f.TokenPath)
 	if err != nil {
 		return "", err
@@ -151,12 +162,18 @@ func (f Files) Token() (string, error) {
 }
 
 func (f Files) SaveToken(token string) error {
+	if f.Retained != nil {
+		return errRetained
+	}
 	return WriteAtomic(f.TokenPath, []byte(token+"\n"), 0o600)
 }
 
 // CreatePair stages each file on its own volume. A running service wakes up on
 // the token, so publish it last. Neither link can replace a concurrent pairing.
 func (f Files) CreatePair(token string, session Session) error {
+	if f.Retained != nil {
+		return errRetained
+	}
 	b, err := encodeSession(session, token)
 	if err != nil {
 		return err
@@ -183,6 +200,9 @@ func (f Files) CreatePair(token string, session Session) error {
 
 // Session returns the stored session and the file's mtime, or ok=false when there is none.
 func (f Files) Session() (s Session, mtime int64, ok bool, err error) {
+	if f.Retained != nil {
+		return f.Retained.Session()
+	}
 	file, err := os.Open(f.SessionPath())
 	if errors.Is(err, os.ErrNotExist) {
 		return Session{}, 0, false, nil
@@ -216,6 +236,9 @@ func (f Files) SessionMtime() (int64, bool) {
 }
 
 func (f Files) SaveSession(s Session) (int64, error) {
+	if f.Retained != nil {
+		return 0, errRetained
+	}
 	var token string
 	if s.protected() {
 		var err error
@@ -237,18 +260,27 @@ func (f Files) SaveSession(s Session) (int64, error) {
 
 // Wipe removes credentials, the closed-session marker and the watch baseline. Keep the event cursor and history.
 func (f Files) Wipe() error {
+	if f.Retained != nil {
+		return errRetained
+	}
 	var errs []error
 	for _, p := range []string{f.TokenPath, f.SessionPath()} {
 		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
 			errs = append(errs, err)
 		}
 	}
+	return errors.Join(append(errs, f.ResetLoginState())...)
+}
+
+// ResetLoginState preserves the event cursor and history. The caller has
+// already removed the appropriate credentials in its own storage format.
+func (f Files) ResetLoginState() error {
 	if s, err := f.State(); err == nil && (s.Watch != nil || s.SessionClosedMtime != 0 || s.SessionClosedBinding != "") {
 		s.Watch = nil
 		s.SessionClosedBinding, s.SessionClosedMtime = "", 0
-		errs = append(errs, f.SaveState(s))
+		return f.SaveState(s)
 	}
-	return errors.Join(errs...)
+	return nil
 }
 
 func (f Files) State() (State, error) {

@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 
 	"golang.org/x/sys/unix"
@@ -24,6 +25,7 @@ const (
 type localDirectory struct {
 	path, login    string
 	dir, key, last os.FileInfo
+	tokenFile      os.FileInfo
 }
 
 func loginFiles(files state.Files) loginStorage {
@@ -176,6 +178,63 @@ func (s *localDirectory) publish(sealed []byte, create bool) error {
 	return publishAt(dir, s.login, sealed, create)
 }
 
+func (s *localDirectory) publishToken(token string) error {
+	dir, err := s.open(false, true)
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	return publishAt(dir, "agent-token", []byte(token+"\n"), true)
+}
+
+// The connection token has its own identity and permissions. Never follow
+// a link, wait on a FIFO or accept a replacement with identical contents.
+func (s *localDirectory) token() (string, error) {
+	dir, err := s.open(false, false)
+	if errors.Is(err, ErrQRRequired) {
+		return "", os.ErrNotExist
+	}
+	if err != nil {
+		return "", err
+	}
+	defer dir.Close()
+	f, info, err := privateFile(dir, "agent-token")
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	const limit = 4096
+	if info.Size() > limit || s.tokenFile != nil && !os.SameFile(info, s.tokenFile) {
+		return "", ErrStale
+	}
+	data, err := io.ReadAll(io.LimitReader(f, limit+1))
+	defer clear(data)
+	if err != nil || len(data) > limit {
+		return "", errLocal
+	}
+	token := strings.TrimSuffix(string(data), "\n")
+	if len(token) <= 4 || !strings.HasPrefix(token, "iwc_") || strings.ContainsAny(token, " \r\n\t") {
+		return "", errLocal
+	}
+	s.tokenFile = info
+	return token, nil
+}
+
+func (s *localDirectory) removeToken() error {
+	dir, err := s.open(false, false)
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	if !unchanged(dir, "agent-token", s.tokenFile) {
+		return ErrStale
+	}
+	if unix.Unlinkat(int(dir.Fd()), "agent-token", 0) != nil || dir.Sync() != nil {
+		return errLocal
+	}
+	return nil
+}
+
 // As in state.WriteAtomic, but keep every operation relative to the same
 // private directory. First installs link rather than replace any existing file.
 func publishAt(dir *os.File, name string, data []byte, create bool) error {
@@ -228,5 +287,6 @@ func (s *localDirectory) wipe() error {
 	if unix.Unlinkat(d, s.login, 0) != nil || dir.Sync() != nil || unix.Unlinkat(d, keyName, 0) != nil || dir.Sync() != nil {
 		return errLocal
 	}
+	s.key, s.last = nil, nil
 	return nil
 }

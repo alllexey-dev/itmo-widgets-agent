@@ -21,8 +21,9 @@
   a separate local storage key beside it. A missing key never triggers automatic replacement.
   The pilot checks the signature of the paired phone before refreshing. After an isolated
   refresh it checks the issuer, account and session of both signed tokens.
-  The running agent is unchanged: QR is still required for renewal, with no new grants,
-  retained QR key or SSO.
+  The dev-only loop can now retain a fresh test QR, register after verifying the
+  issuer, and reconcile before polling. The pilot has separate state and refuses
+  SSO. Regular installations still require a QR for renewal.
 - Agents are no longer a closed beta: the README says how to start instead of asking to be added to a list. Needs
   Backend that opens agents to every user (alllexey-dev/itmo-widgets-backend#84); with an older Backend a user
   without the beta grant still gets 403 and the agent retries hourly. The log line for that 403 now says agents are

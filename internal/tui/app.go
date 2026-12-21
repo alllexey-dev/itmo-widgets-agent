@@ -233,7 +233,9 @@ func (a *App) status(ctx context.Context, loop *agent.Loop) (bool, error) {
 			return false, revoked()
 		case loopErr = <-done:
 			running = false
-			if revoked() != nil {
+			if revoked() != nil && a.Cfg.DevDelivery {
+				a.notice = loopErr.Error()
+			} else if revoked() != nil {
 				a.notice = "Агент отключён на сервере: токен и сессия ИТМО удалены с этой машины."
 			}
 		case <-tick.C:
@@ -248,7 +250,7 @@ func (a *App) status(ctx context.Context, loop *agent.Loop) (bool, error) {
 				a.notice = ""
 				return true, nil
 			case gone:
-			case k == 's' && !confirm:
+			case k == 's' && !confirm && !a.Cfg.DevDelivery:
 				a.newSession(ctx)
 			case k == 'u' && !confirm:
 				confirm = true
@@ -317,6 +319,14 @@ func (a *App) statusFrame(l agent.Live, confirm, attached bool) string {
 			s += fmt.Sprintf(" до %s (ещё %s)", r.Expires.Local().Format("02.01 15:04"), days(r.Expires.Sub(now)))
 		}
 		row(&b, "Сессия ИТМО", s+dim(fmt.Sprintf(", ISU %d, обновлена %s", r.Isu, ago(now, r.Refreshed))))
+	case r.Session == agent.SessionPending:
+		row(&b, "Сессия ИТМО", yellow("проверяем подтверждение нового входа"))
+	case r.Session == agent.SessionPaused:
+		row(&b, "Сессия ИТМО", yellow("использование входа приостановлено"))
+	case r.Session == agent.SessionDamaged && a.Cfg.DevDelivery:
+		row(&b, "Сессия ИТМО", red("не удалось прочитать вход, проверьте файлы пилота"))
+	case r.Session == agent.SessionClosed && a.Cfg.DevDelivery:
+		row(&b, "Сессия ИТМО", red("закрыта")+" - выполните unpair, затем pair")
 	case r.Session == agent.SessionClosed:
 		row(&b, "Сессия ИТМО", red("закрыта ИТМО")+" - нажмите [s]")
 	case r.Session == agent.SessionDamaged:
@@ -371,6 +381,8 @@ func (a *App) statusFrame(l agent.Live, confirm, attached bool) string {
 	case confirm:
 		b.WriteString(yellow("Отключить агент? Его вход в ИТМО завершится, сервер отзовёт подключение, токен и сессия будут удалены с этой машины.") + "\n" +
 			dim("[y] да   любая клавиша - нет"))
+	case a.Cfg.DevDelivery:
+		b.WriteString(dim("[u] отключить   " + quit))
 	default:
 		b.WriteString(dim("[s] обновить вход в ИТМО   [u] отключить   " + quit))
 	}

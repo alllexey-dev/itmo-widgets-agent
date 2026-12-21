@@ -51,7 +51,7 @@ func watchClient(t *testing.T, allowance int, handler watchHandler) *itmo.Client
 	c := &itmo.Client{
 		HTTP:    &http.Client{Transport: budget.NewWithWatch(handler, 1, allowance, time.Hour, now), Jar: jar},
 		BaseURL: itmo.DefaultBaseURL, TokenURL: "https://identity.invalid/token", Now: now, UserAgent: "synthetic-agent",
-		Save: func(state.Session) error { t.Error("watcher tried to save a session"); return nil },
+		Save: func(state.Session, state.Session) error { t.Error("watcher tried to save a session"); return nil },
 	}
 	c.SetSession(&state.Session{
 		Isu: 123456, Sid: "synthetic-session", ExpiresAt: watchNow.Add(48 * time.Hour),

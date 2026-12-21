@@ -120,10 +120,10 @@ func register(ctx context.Context, c *backend.Client, owner Owner, now func() ti
 // Step is safe to repeat after an uncertain ACK. No response alone, including
 // a successful ACK, authorises using a staged login.
 func Step(ctx context.Context, c *backend.Client, owner Owner, now func() time.Time) error {
-	return withWriter(owner, func(w Owner) error { return step(ctx, c, w, now) })
+	return withWriter(owner, func(w Owner) error { return step(ctx, c, w, now, nil) })
 }
 
-func step(ctx context.Context, c *backend.Client, owner Owner, now func() time.Time) error {
+func step(ctx context.Context, c *backend.Client, owner Owner, now func() time.Time, beforeSwitch func()) error {
 	p, staged, err := owner.State(ctx)
 	if err != nil {
 		return errLocal
@@ -138,6 +138,9 @@ func step(ctx context.Context, c *backend.Client, owner Owner, now func() time.T
 	if d.Receipt.Phase != "PENDING" {
 		if staged == nil {
 			return nil
+		}
+		if d.Receipt.Phase == "ACKED" && beforeSwitch != nil {
+			beforeSwitch()
 		}
 		return finish(ctx, c, owner, *staged, d.Receipt, now)
 	}
@@ -188,6 +191,9 @@ func step(ctx context.Context, c *backend.Client, owner Owner, now func() time.T
 	}
 	if !p.current(me) || !expected.usable(now()) {
 		return ErrStale
+	}
+	if beforeSwitch != nil {
+		beforeSwitch()
 	}
 	if err := c.DecideDelivery(ctx, r, "ACK"); err != nil {
 		return err

@@ -108,7 +108,7 @@ func TestRefresh(t *testing.T) {
 			f.TokenStatus, f.TokenBody = tt.status, tt.body
 			c := newClient(f)
 			var saved []state.Session
-			c.Save = func(s state.Session) error { saved = append(saved, s); return nil }
+			c.Save = func(_ state.Session, s state.Session) error { saved = append(saved, s); return nil }
 			end := fake.Now.Add(90 * 24 * time.Hour)
 			c.SetSession(&state.Session{Isu: 1, Sid: "sid-1", ExpiresAt: end, RefreshToken: "R0"})
 			err := c.Refresh(context.Background())

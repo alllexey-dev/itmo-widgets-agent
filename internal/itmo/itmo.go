@@ -62,8 +62,8 @@ type Client struct {
 	BaseURL   string
 	UserAgent string
 	Now       func() time.Time
-	// Save persists a rotated session; nil keeps it in memory only.
-	Save func(state.Session) error
+	// Save persists a rotation against the previous credentials; nil keeps it in memory only.
+	Save func(previous, next state.Session) error
 
 	session *state.Session
 }
@@ -122,7 +122,8 @@ func (c *Client) refresh(ctx context.Context) (string, error) {
 	now := c.Now()
 	// A refresh rotates only the My ITMO token set. Never extend the separate
 	// SSO lifetime or send its value in a refresh request.
-	next := *c.session
+	previous := *c.session
+	next := previous
 	if next.SSO != nil && !now.Before(next.SSO.ExpiresAt) {
 		next.SSO = nil
 	}
@@ -133,7 +134,7 @@ func (c *Client) refresh(ctx context.Context) (string, error) {
 	next.RefreshedAt = now
 	c.session = &next
 	if c.Save != nil {
-		return "", c.Save(next)
+		return "", c.Save(previous, next)
 	}
 	return wire.IDToken, nil
 }

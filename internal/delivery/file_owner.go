@@ -125,7 +125,7 @@ func (r loginRecord) valid() bool {
 }
 
 func initialRecord(p Pair, active state.Session, recipient VerifiedRecipient, now time.Time) (loginRecord, error) {
-	if recipient == nil || p.Version != 0 || !active.ExpiresAt.After(now) || !active.RefreshExpiresAt.After(now) {
+	if recipient == nil || p.Version != 0 || active.SSO != nil || !active.ExpiresAt.After(now) || !active.RefreshExpiresAt.After(now) {
 		return loginRecord{}, ErrStale
 	}
 	key, err := recipient.RecipientKey(p.PairingID, p.ISU, p.Active)
