@@ -122,7 +122,9 @@ another agent runs with this directory and `run` exits. Closing the listener rem
   the issuer. Before reserving a refresh, `itmo.Client.PrepareDeliveryRefresh` loads
   ITMO.ID's public keys from its fixed issuer endpoint. `DeliveryRefresh.Refresh` checks
   the signed ID and access tokens with go-jose in isolation. Both must identify the
-  expected account, client and session. No active credentials or cookie jar are used.
+  expected account, client and session. Only the access token must carry the
+  signed `typ: Bearer` claim, as checked by Backend. Reject a Bearer in the ID slot
+  before accepting a new login. No active credentials or cookie jar are used.
   Use a dedicated test directory, never the running agent's. A copy of the whole directory
   includes everything needed to read the login: protect backups like the login itself.
   `OpenLocalOwner` never creates a key. A missing key requires a new QR, not automatic repair.

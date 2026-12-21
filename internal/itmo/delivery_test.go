@@ -60,6 +60,7 @@ func newIdentity(t *testing.T) *identityFixture {
 		signer: sign, id: claims(fixtureClient), access: claims("my-itmo"),
 		offer: state.Session{Isu: 100001, Sid: "candidate", RefreshToken: "offered", ExpiresAt: fake.Now.Add(time.Hour), RefreshExpiresAt: fake.Now.Add(time.Minute)},
 	}
+	f.access["typ"] = "Bearer"
 	jar, err := cookiejar.New(nil)
 	if err != nil {
 		t.Fatal(err)
@@ -108,6 +109,7 @@ func newIdentity(t *testing.T) *identityFixture {
 
 func TestDeliveryRefreshIsolatedFromActiveSession(t *testing.T) {
 	f := newIdentity(t)
+	f.access["typ"] = "bearer"
 	original := *f.client.Session()
 	probe, err := f.client.PrepareDeliveryRefresh(t.Context())
 	if err != nil || !slices.Equal(f.calls, []string{"GET"}) {
@@ -132,16 +134,22 @@ func TestDeliveryRefreshRequiresMatchingIssuerProofs(t *testing.T) {
 		{"id account", "isu", false, 100002}, {"id session", "sid", false, "current"},
 		{"access account", "isu", true, 100002}, {"access session", "sid", true, "different"},
 		{"id audience", "aud", false, "other"}, {"access client", "azp", true, "other"},
+		{"id used for access", "typ", true, "ID"}, {"missing access type", "typ", true, nil},
+		{"access used for id", "typ", false, "Bearer"},
 		{"different subject", "sub", true, "other"}, {"issuer", "iss", false, "other"},
 		{"expired", "exp", true, fake.Now.Add(-time.Second).Unix()}, {"no expiry", "exp", false, nil},
 		{"no issued at", "iat", true, nil},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			f := newIdentity(t)
+			claims := f.id
 			if tt.access {
-				f.access[tt.field] = tt.value
+				claims = f.access
+			}
+			if tt.value == nil {
+				delete(claims, tt.field)
 			} else {
-				f.id[tt.field] = tt.value
+				claims[tt.field] = tt.value
 			}
 			probe, err := f.client.PrepareDeliveryRefresh(t.Context())
 			if err != nil {
@@ -149,7 +157,7 @@ func TestDeliveryRefreshRequiresMatchingIssuerProofs(t *testing.T) {
 			}
 			next, err := probe.Refresh(t.Context(), f.offer)
 			if !errors.Is(err, itmo.ErrDeliveryIdentity) || next != (state.Session{}) || f.client.Session().Sid != "current" {
-				t.Fatal("a different or expired login was accepted")
+				t.Fatal("invalid credentials did not leave the active login intact")
 			}
 		})
 	}

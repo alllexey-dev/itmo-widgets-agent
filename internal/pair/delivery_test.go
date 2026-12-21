@@ -53,7 +53,7 @@ type connectTrial struct {
 	keys                                                    jose.JSONWebKeySet
 	conn                                                    backend.Connection
 	keyCommitment                                           string
-	issuerSID                                               string
+	issuerSID, accessType                                   string
 	failure                                                 string
 	registrations, refreshes, lookups, revocations, logouts int
 }
@@ -81,7 +81,7 @@ func testConnect(t *testing.T) *connectTrial {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := &connectTrial{t: t, cfg: cfg, sender: raw.EncodeToString(spki), signing: signer, issuerSID: "sid-new",
+	h := &connectTrial{t: t, cfg: cfg, sender: raw.EncodeToString(spki), signing: signer, issuerSID: "sid-new", accessType: "Bearer",
 		keys: jose.JSONWebKeySet{Keys: []jose.JSONWebKey{{Key: &priv.PublicKey, KeyID: "fixture", Use: "sig", Algorithm: "RS256"}}},
 		conn: backend.Connection{ID: devConnection, Client: "agent", ClientID: backend.AgentClientID, ApprovedAt: fake.Now, ItmoStatus: "none",
 			ItmoGrants: []string{backend.RefreshGrantID}, Itmo: &backend.SessionRef{Sid: "sid-new", ExpiresAt: fake.Now.Add(90 * 24 * time.Hour)}}}
@@ -92,8 +92,9 @@ func testConnect(t *testing.T) *connectTrial {
 	return h
 }
 
-func (h *connectTrial) proof(aud string) string {
+func (h *connectTrial) proof(aud, kind string) string {
 	v, err := jwt.Signed(h.signing).Claims(map[string]any{
+		"typ": kind,
 		"iss": devIssuer, "azp": devClient, "sub": "synthetic", "aud": aud, "isu": 100001, "sid": h.issuerSID,
 		"iat": fake.Now.Unix(), "exp": fake.Now.Add(time.Hour).Unix(),
 	}).Serialize()
@@ -153,7 +154,7 @@ func (h *connectTrial) RoundTrip(req *http.Request) (*http.Response, error) {
 		if req.FormValue("client_id") != devClient || req.FormValue("refresh_token") != "SECRET-R0" {
 			t.Fatal("wrong refresh")
 		}
-		return reply(map[string]any{"id_token": h.proof(devClient), "access_token": h.proof("my-itmo"),
+		return reply(map[string]any{"id_token": h.proof(devClient, "ID"), "access_token": h.proof("my-itmo", h.accessType),
 			"refresh_token": "rotated-qr", "expires_in": 1800, "refresh_expires_in": 86400})
 	case "POST " + config.DevBackendURL + "/api/client/itmo-delivery/register":
 		h.registrations++
@@ -254,6 +255,7 @@ func TestDevConnectCannotDowngradeToAStandardPairing(t *testing.T) {
 		{"broader approval", func(h *connectTrial) { h.conn.ItmoGrants = append(h.conn.ItmoGrants, backend.SSOGrantID) }, 0, 0, 0},
 		{"other login", func(h *connectTrial) { h.conn.Itmo.Sid = "another" }, 0, 0, 0},
 		{"issuer mismatch", func(h *connectTrial) { h.issuerSID = "another" }, 1, 0, 0},
+		{"wrong access type", func(h *connectTrial) { h.accessType = "ID" }, 1, 0, 0},
 		{"registration disabled", func(h *connectTrial) { h.failure = "denied" }, 1, 1, 1},
 		{"registration unavailable", func(h *connectTrial) { h.failure = "offline" }, 1, 2, 1},
 		{"concurrent token", func(h *connectTrial) { h.failure = "replaced" }, 1, 1, 1},

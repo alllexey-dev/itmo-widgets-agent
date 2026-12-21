@@ -108,11 +108,11 @@ func (r *DeliveryRefresh) Refresh(ctx context.Context, offered state.Session) (s
 		return state.Session{}, ErrDeliveryIdentity
 	}
 	identity, err := r.verify(id, *next)
-	if err != nil || !identity.Audience.Contains(clientID) || len(identity.Audience) != 1 {
+	if err != nil || identity.isBearer() || !identity.Audience.Contains(clientID) || len(identity.Audience) != 1 {
 		return state.Session{}, ErrDeliveryIdentity
 	}
 	access, err := r.verify(next.AccessToken, *next)
-	if err != nil || access.Subject != identity.Subject {
+	if err != nil || !access.isBearer() || access.Subject != identity.Subject {
 		return state.Session{}, ErrDeliveryIdentity
 	}
 	if end := access.Expiry.Time(); end.Before(next.AccessExpiresAt) {
@@ -121,24 +121,30 @@ func (r *DeliveryRefresh) Refresh(ctx context.Context, offered state.Session) (s
 	return *next, nil
 }
 
-func (r *DeliveryRefresh) verify(raw string, expected state.Session) (jwt.Claims, error) {
+type deliveryClaims struct {
+	jwt.Claims
+	Client string `json:"azp"`
+	ISU    int64  `json:"isu"`
+	SID    string `json:"sid"`
+	Type   string `json:"typ"`
+}
+
+// Match Backend's access rule on the signed payload, not the JOSE header.
+func (c deliveryClaims) isBearer() bool { return strings.EqualFold(c.Type, "Bearer") }
+
+func (r *DeliveryRefresh) verify(raw string, expected state.Session) (deliveryClaims, error) {
 	token, err := jwt.ParseSigned(raw, []jose.SignatureAlgorithm{jose.RS256})
 	if err != nil || len(token.Headers) != 1 {
-		return jwt.Claims{}, ErrDeliveryIdentity
+		return deliveryClaims{}, ErrDeliveryIdentity
 	}
 	key := r.keys[token.Headers[0].KeyID]
-	var claims struct {
-		jwt.Claims
-		Client string `json:"azp"`
-		ISU    int64  `json:"isu"`
-		SID    string `json:"sid"`
-	}
+	var claims deliveryClaims
 	now := expected.RefreshedAt
 	if key == nil || token.Claims(key, &claims) != nil || claims.Subject == "" || claims.Expiry == nil ||
 		claims.IssuedAt == nil || !claims.Expiry.Time().After(now) || claims.Client != clientID ||
 		claims.ISU != expected.Isu || claims.SID != expected.Sid ||
 		claims.ValidateWithLeeway(jwt.Expected{Issuer: issuer, Time: now}, time.Minute) != nil {
-		return jwt.Claims{}, ErrDeliveryIdentity
+		return deliveryClaims{}, ErrDeliveryIdentity
 	}
-	return claims.Claims, nil
+	return claims, nil
 }
