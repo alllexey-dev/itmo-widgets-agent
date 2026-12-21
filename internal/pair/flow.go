@@ -15,6 +15,7 @@ import (
 
 	"github.com/alllexey-dev/itmo-widgets-agent/internal/backend"
 	"github.com/alllexey-dev/itmo-widgets-agent/internal/config"
+	"github.com/alllexey-dev/itmo-widgets-agent/internal/delivery"
 	"github.com/alllexey-dev/itmo-widgets-agent/internal/itmo"
 	"github.com/alllexey-dev/itmo-widgets-agent/internal/state"
 )
@@ -62,8 +63,9 @@ func requestedGrants(scopes []string, renew bool) []backend.GrantRequest {
 
 // Pair connects this agent (CONNECT) or, with renew, gets a new ITMO session for its connection (RENEW).
 func (f *Flow) Pair(ctx context.Context, renew bool) error {
-	if f.Files.Retained != nil {
-		return errors.New("для пилота нужен отдельный QR, обычная замена входа недоступна")
+	retained, _ := f.Files.Retained.(*delivery.Runtime)
+	if f.Files.Retained != nil && (retained == nil || renew || f.OfferSSO || f.Origin != config.DevBackendURL || f.Backend.BaseURL != config.DevBackendURL) {
+		return errors.New("для пилота нужен новый QR на dev без SSO, обычная замена входа недоступна")
 	}
 	if !renew && f.Scopes != nil && len(f.Scopes) == 0 {
 		return errors.New("в IW_FEATURES нет действующих функций, для записи на физкультуру укажите sport")
@@ -112,6 +114,9 @@ func (f *Flow) Pair(ctx context.Context, renew bool) error {
 		}
 		token, newToken = claim.Token, claim.Token
 	}
+	if retained != nil {
+		return f.retain(ctx, retained, t, ch.ID, claim)
+	}
 	mode := refreshOnly
 	if !renew && f.OfferSSO && f.watchAllowed() {
 		mode = optionalSSO
@@ -123,12 +128,34 @@ func (f *Flow) Pair(ctx context.Context, renew bool) error {
 	}
 	c := *f.ITMO
 	c.Save = nil
-	c.SetSession(&state.Session{Isu: bundle.Isu, Sid: bundle.Itmo.Sid, ExpiresAt: bundle.Itmo.ExpiresAt, SSO: bundle.sso,
-		RefreshToken: bundle.Itmo.RefreshToken, RefreshExpiresAt: bundle.Itmo.RefreshExpiresAt})
+	c.SetSession(bundle.session())
 	if err := f.finish(ctx, token, claim.Connection.ID, newToken != "", &c); err != nil {
 		f.abandon(ctx, newToken, c.Session().RefreshToken)
 		return err
 	}
+	return nil
+}
+
+func (b Bundle) session() *state.Session {
+	return &state.Session{Isu: b.Isu, Sid: b.Itmo.Sid, ExpiresAt: b.Itmo.ExpiresAt, SSO: b.sso,
+		RefreshToken: b.Itmo.RefreshToken, RefreshExpiresAt: b.Itmo.RefreshExpiresAt}
+}
+
+func (f *Flow) retain(ctx context.Context, owner *delivery.Runtime, target *Target, id string, claim backend.Claim) error {
+	b, recipient, err := target.OpenForRetention(claim.SealedBundle, id, KindConnect, f.Now())
+	if err != nil {
+		f.abandon(ctx, claim.Token, "")
+		return err
+	}
+	verified, err := owner.Connect(ctx, f.Backend.WithToken(claim.Token), claim.Connection.ID, id, *b.session(), recipient)
+	if err != nil {
+		f.abandon(ctx, claim.Token, verified.RefreshToken)
+		if errors.Is(err, delivery.ErrUnusable) {
+			return ErrSessionRejected
+		}
+		return fmt.Errorf("не удалось подтвердить подключение пилота: %w", err)
+	}
+	f.View.Paired(verified.Isu)
 	return nil
 }
 

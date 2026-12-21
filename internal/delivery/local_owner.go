@@ -19,6 +19,7 @@ type loginStorage interface {
 	localKey(create bool) ([]byte, error)
 	read() ([]byte, error)
 	publish(sealed []byte, create bool) error
+	publishToken(token string) error
 	wipe() error
 }
 
@@ -34,16 +35,16 @@ func CreateLocalOwner(files state.Files, p Pair, active state.Session, recipient
 		return nil, err
 	}
 	defer clear(record.Receiver)
-	return localOwner(files, verifier, now, &record)
+	return localOwner(files, verifier, now, &record, nil)
 }
 
 // OpenLocalOwner authenticates both the local key and the encrypted login
 // before returning an owner. Nothing is written, even on a failed open.
 func OpenLocalOwner(files state.Files, verifier Verifier, now func() time.Time) (*FileOwner, error) {
-	return localOwner(files, verifier, now, nil)
+	return localOwner(files, verifier, now, nil, nil)
 }
 
-func localOwner(files state.Files, verifier Verifier, now func() time.Time, initial *loginRecord) (*FileOwner, error) {
+func localOwner(files state.Files, verifier Verifier, now func() time.Time, initial *loginRecord, onCreate func(*FileOwner) error) (*FileOwner, error) {
 	store := loginFiles(files)
 	if store == nil || verifier == nil || now == nil {
 		return nil, errLocal
@@ -65,6 +66,17 @@ func localOwner(files state.Files, verifier Verifier, now func() time.Time, init
 	}
 	if create {
 		err = o.save(*initial, true)
+		if err == nil && onCreate != nil {
+			// Keep the directory locked from creation through registration
+			// and publication of the token. Roll back only our own record.
+			if err = onCreate(o); err != nil {
+				current, checkErr := o.current(initial.Pair, nil)
+				clear(current.Receiver)
+				if checkErr == nil {
+					err = errors.Join(err, store.wipe())
+				}
+			}
+		}
 	} else {
 		var record loginRecord
 		record, err = o.load()

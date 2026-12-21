@@ -163,9 +163,17 @@ The test loop uses `IW_DEV_DELIVERY=1` on Linux, macOS or FreeBSD with
 `IW_BACKEND_URL=https://dev.widgets.alllexey.dev` and an explicit absolute
 `IW_STATE_DIR`. It keeps all working files in the `dev-delivery` subdirectory of
 that directory, including the control socket and connection token. A custom
-`IW_AGENT_TOKEN_FILE` or `IW_SSO=1` is an error. No grant is added. Only the
-synthetic integration harness can provision this login for now; ordinary
-`pair` and `renew` cannot write it.
+`IW_AGENT_TOKEN_FILE` or `IW_SSO=1` is an error. No grant is added. Use only a
+test phone that includes `deliverySender` in a fresh CONNECT. The ordinary QR
+format stays unchanged. There is no downgrade to an unregistered QR login.
+
+The pilot's `pair` matches the live approval and verifies the first token
+rotation with the same isolated issuer checks as a later offer. Keep the
+directory locked from writing the encrypted login through registration and
+publication of the token, which is last. Retry only an uncertain registration,
+once, with the same pairing; never repeat the token rotation. A terminal
+failure rolls back this installation and revokes the new connection. Only a
+verified login is logged out. The normal `renew` command cannot overwrite it.
 
 The poll loop reconciles the receipt and live connection before its first
 status and then between polls, normally once a minute. It stops the old

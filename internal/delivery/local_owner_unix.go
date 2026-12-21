@@ -176,6 +176,15 @@ func (s *localDirectory) publish(sealed []byte, create bool) error {
 	return publishAt(dir, s.login, sealed, create)
 }
 
+func (s *localDirectory) publishToken(token string) error {
+	dir, err := s.open(false, true)
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	return publishAt(dir, "agent-token", []byte(token+"\n"), true)
+}
+
 // As in state.WriteAtomic, but keep every operation relative to the same
 // private directory. First installs link rather than replace any existing file.
 func publishAt(dir *os.File, name string, data []byte, create bool) error {
