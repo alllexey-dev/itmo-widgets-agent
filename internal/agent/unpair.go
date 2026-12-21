@@ -51,6 +51,15 @@ func (a *Agent) Unpair(ctx context.Context) (Unpaired, error) {
 	// Logging out can take seconds. Never pick up a second terminal's new
 	// token as the target of the revoke while waiting for ITMO.ID.
 	token, tokenErr := a.Files.Token()
+	if a.retained != nil {
+		if errors.Is(tokenErr, os.ErrNotExist) {
+			return Unpaired{}, nil
+		}
+		if tokenErr != nil {
+			return Unpaired{}, tokenErr
+		}
+		return a.endRetained(ctx, token, false)
+	}
 	var u Unpaired
 	if u.ItmoErr = a.endSession(ctx); u.ItmoErr != nil {
 		a.Log.Warn("ending the ITMO session failed", "err", u.ItmoErr)

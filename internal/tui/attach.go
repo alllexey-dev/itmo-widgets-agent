@@ -63,7 +63,7 @@ func (a *App) Attach(ctx context.Context, c *control.Client, live agent.Live) (e
 						a.notice = "Подключено: агент подхватит токен в течение 10 секунд."
 					}
 				}
-			case k == 's' && !confirm:
+			case k == 's' && !confirm && !a.Cfg.DevDelivery:
 				a.newSession(ctx)
 			case k == 'u' && !confirm:
 				confirm = true

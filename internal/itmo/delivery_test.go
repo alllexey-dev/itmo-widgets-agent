@@ -101,7 +101,7 @@ func newIdentity(t *testing.T) *identityFixture {
 		}
 	})
 	f.client = &itmo.Client{HTTP: &http.Client{Transport: roundTrip, Jar: jar}, TokenURL: itmo.DefaultTokenURL,
-		Now: func() time.Time { return fake.Now }, Save: func(state.Session) error { t.Fatal("saved before approval"); return nil }}
+		Now: func() time.Time { return fake.Now }, Save: func(state.Session, state.Session) error { t.Fatal("saved before approval"); return nil }}
 	f.client.SetSession(&state.Session{Isu: 100001, Sid: "current", RefreshToken: "working"})
 	return f
 }

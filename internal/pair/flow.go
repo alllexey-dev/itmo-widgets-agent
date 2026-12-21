@@ -62,6 +62,9 @@ func requestedGrants(scopes []string, renew bool) []backend.GrantRequest {
 
 // Pair connects this agent (CONNECT) or, with renew, gets a new ITMO session for its connection (RENEW).
 func (f *Flow) Pair(ctx context.Context, renew bool) error {
+	if f.Files.Retained != nil {
+		return errors.New("для пилота нужен отдельный QR, обычная замена входа недоступна")
+	}
 	if !renew && f.Scopes != nil && len(f.Scopes) == 0 {
 		return errors.New("в IW_FEATURES нет действующих функций, для записи на физкультуру укажите sport")
 	}

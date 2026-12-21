@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"slices"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"github.com/alllexey-dev/itmo-widgets-agent/internal/backend"
+	"github.com/alllexey-dev/itmo-widgets-agent/internal/delivery"
 	"github.com/alllexey-dev/itmo-widgets-agent/internal/state"
 )
 
@@ -19,6 +21,7 @@ const (
 	SessionOK
 	SessionClosed
 	SessionDamaged
+	SessionPending
 )
 
 // Report is what status shows, read from the files without any network call. It holds no secret.
@@ -50,8 +53,12 @@ func ReadReport(files state.Files) (Report, error) {
 	slices.Reverse(r.Events)
 	slices.Reverse(r.Sport)
 	switch s, m, ok, err := files.Session(); {
+	case errors.Is(err, delivery.ErrUnsettled):
+		r.Session = SessionPending
 	case err != nil:
 		r.Session = SessionDamaged
+	case !ok && files.Retained != nil && r.HasToken:
+		r.Session = SessionClosed
 	case !ok:
 		r.Session = SessionNone
 	default:
@@ -156,14 +163,24 @@ func Status(files state.Files, live *Live, server *Server, now time.Time, out io
 		SessionNone:    "нет (выполните pair)",
 		SessionClosed:  "закрыта ИТМО (выполните renew)",
 		SessionDamaged: "файл повреждён (выполните renew)",
+		SessionPending: "проверяем подтверждение нового входа",
 	}[r.Session]
 	if r.Session == SessionNone && r.HasToken {
 		session = "нет (выполните renew)"
 	}
+	if files.Retained != nil && r.Session == SessionClosed {
+		session = "закрыта (выполните unpair, затем pair)"
+	}
+	if files.Retained != nil && r.Session == SessionDamaged {
+		session = "не удалось прочитать вход, проверьте файлы пилота"
+	}
 	if r.Session == SessionOK {
 		session = fmt.Sprintf("есть (ISU %d, обновлена %s", r.Isu, ago(now, r.Refreshed))
 		if !r.Expires.IsZero() {
-			session += ", действует до " + r.Expires.Local().Format("02.01.2006 15:04") + ", потом renew"
+			session += ", действует до " + r.Expires.Local().Format("02.01.2006 15:04")
+			if files.Retained == nil {
+				session += ", потом renew"
+			}
 		}
 		session += ")"
 	}

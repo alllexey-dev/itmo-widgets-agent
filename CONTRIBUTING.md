@@ -106,7 +106,7 @@ another agent runs with this directory and `run` exits. Closing the listener rem
   extend its lifetime on refresh or downgrade the protected login after the cookie expires.
 - `internal/delivery` is the isolated recovery step for the
   [deferred sign-in pilot](https://github.com/alllexey-dev/itmo-widgets-backend/pull/101).
-  It is not called by `run` or `pair`. Only the session owner can register a deliberately retained
+  It is off by default. Only the session owner can register a deliberately retained
   protocol-2 pairing. `CreateLocalOwner` installs the encrypted login (`session.json`) and a
   random AES-256 storage key (`session.key`) in a private Unix directory, only after a fresh QR.
   The directory must have mode 0700 and both files 0600. The storage key is not the QR key.
@@ -138,8 +138,8 @@ another agent runs with this directory and `run` exits. Closing the listener rem
   and any local activation. Installation, direct updates and logout use the same
   lock. A busy directory means retry later, never start another login. Exiting
   releases the lock without leaving a lock file. Other `Owner` implementations and
-  wrappers must provide their own serialization. The running service and QR flow
-  do not use this pilot; integration and an issuer compatibility check are still needed.
+  wrappers must provide their own serialization. Use only synthetic logins until
+  compatibility with the actual issuer has been verified.
   Run recovery before reporting the previous status. Never acknowledge an in-memory guess.
   If the acknowledgement response was lost, check the receipt and actual current session again.
   A receipt alone cannot establish that the account, pairing or login still matches.
@@ -156,6 +156,25 @@ Do not reserialize before verification. Neither key comes from the renewed offer
 - The phone picks the label of the agent's ITMO.ID session (`/activity` on id.itmo.ru) from the challenge's
   `platform` and its own «Выглядеть как обычный браузер» switch. The agent never signs in to ITMO.ID itself, so it
   has no label setting of its own; its User-Agent on refresh does not change the label.
+
+### Dev-only retained login
+
+The test loop uses `IW_DEV_DELIVERY=1` on Linux, macOS or FreeBSD with
+`IW_BACKEND_URL=https://dev.widgets.alllexey.dev` and an explicit absolute
+`IW_STATE_DIR`. It keeps all working files in the `dev-delivery` subdirectory of
+that directory, including the control socket and connection token. A custom
+`IW_AGENT_TOKEN_FILE` or `IW_SSO=1` is an error. No grant is added. Only the
+synthetic integration harness can provision this login for now; ordinary
+`pair` and `renew` cannot write it.
+
+The poll loop reconciles the receipt and live connection before its first
+status and then between polls, normally once a minute. It stops the old
+observer before ACK. An uncertain ACK pauses use of both logins until
+recovery; an interrupted rotation without an ACK can keep the verified old
+login. A normal refresh updates only that login in the encrypted record.
+After confirmation that the phone removed ITMO access (`/closed`), erase
+the login and keys. The Widgets token remains for `unpair`; reconnect with
+a fresh QR. A revoked connection instead drops the token as well.
 
 ## Sport refusals
 
