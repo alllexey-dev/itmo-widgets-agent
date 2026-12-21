@@ -364,6 +364,140 @@ func TestRevocationDropsNightHints(t *testing.T) {
 	})
 }
 
+type testBars struct {
+	check func(context.Context, int, int) (bool, error)
+	reset func()
+}
+
+func (b testBars) Check(ctx context.Context, year, half int) (bool, error) {
+	return b.check(ctx, year, half)
+}
+
+func (b testBars) Reset() { b.reset() }
+
+func TestBarsOnlyPersistsAPendingHintAndBatchesWithMarks(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var reads int
+		tr := budget.NewWithWatch(syntheticTransport{}, 0, 3, time.Hour, time.Now)
+		grade := answers(1.0, 2.0)
+		sent := make(outbox, 3)
+		sources := Sources{
+			Marks: func(context.Context, int, int) ([]Mark, error) {
+				return []Mark{{CurrentScore: grade()}}, nil
+			},
+			Bars: testBars{reset: func() {}, check: func(ctx context.Context, year, half int) (bool, error) {
+				if year != 2026 || half != 1 {
+					t.Error("wrong study period")
+				}
+				if _, err := tr.RoundTrip(httptest.NewRequestWithContext(ctx, http.MethodGet, "https://same.test/", nil)); err != nil {
+					t.Error("used the sport allowance")
+				}
+				reads++
+				return reads == 2, nil
+			}},
+		}
+		w := watcher(midday, sources, func(ctx context.Context, kinds []Kind) error {
+			sent <- kinds
+			return errors.New("offline")
+		}, nil)
+		stop := startLoop(t, w, Bars, Marks)
+		if _, ok := w.Snapshot()[Bars]; ok || len(sent) != 0 {
+			t.Fatal("BARS baseline persisted or sent")
+		}
+		advance(pollInterval)
+		sent.expect(t, Marks, Bars)
+		stop()
+		synctest.Wait()
+		saved := w.Snapshot()
+		raw, err := json.Marshal(saved[Bars])
+		if err != nil || string(raw) != `{"pending":true}` {
+			t.Fatal("expected only a pending flag")
+		}
+		restarted := watcher(midday, sources, sent.send, saved)
+		defer startLoop(t, restarted, Bars, Marks)()
+		sent.expect(t, Marks, Bars)
+		advance(retryInterval)
+		if _, ok := restarted.Snapshot()[Bars]; ok || len(sent) != 0 || reads != 3 {
+			t.Fatal("BARS sent twice or retained its baseline")
+		}
+	})
+}
+
+func TestBarsRechecksPermissionBeforeMorningAndDiscardsRevokedChanges(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var reads, resets, grants int
+		sent := make(outbox, 1)
+		w := watcher(at(5, 54), Sources{Bars: testBars{
+			check: func(context.Context, int, int) (bool, error) {
+				reads++
+				return reads == 2, nil
+			},
+			reset: func() { resets++ },
+		}}, sent.send, nil)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		go func() {
+			if err := w.RunGranted(ctx, func(context.Context) ([]Kind, error) {
+				grants++
+				if grants == 3 {
+					return nil, nil
+				}
+				return []Kind{Bars}, nil
+			}); err != nil {
+				t.Error(err)
+			}
+		}()
+		synctest.Wait()
+		advance(pollInterval)
+		if len(sent) != 0 || !w.Snapshot()[Bars].Pending {
+			t.Fatal("night hint lost or sent early")
+		}
+		advance(time.Minute)
+		if resets != 1 || reads != 2 || len(w.Snapshot()) != 0 || len(sent) != 0 {
+			t.Fatal("revocation retained BARS state or sent a signal")
+		}
+		advance(pollInterval)
+		if reads != 3 || len(sent) != 0 {
+			t.Fatal("re-enabled source used a revoked baseline")
+		}
+	})
+}
+
+func TestRevokingBarsCancelsCheckButNotOtherHints(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var reads, resets int
+		sent := make(outbox, 3)
+		pass := answers("one", "two")
+		w := watcher(midday, Sources{
+			QR: func(context.Context) (string, error) { return pass(), nil },
+			Bars: testBars{
+				check: func(ctx context.Context, _, _ int) (bool, error) {
+					reads++
+					if reads == 2 {
+						<-ctx.Done()
+						return true, nil // cancelled response must be ignored
+					}
+					return false, nil
+				},
+				reset: func() { resets++ },
+			},
+		}, sent.send, nil)
+		defer startLoop(t, w, QR)()
+		if reads != 0 {
+			t.Fatal("read without BARS permission")
+		}
+		w.SetEnabled(QR, Bars)
+		synctest.Wait()
+		advance(pollInterval)
+		w.SetEnabled(QR)
+		synctest.Wait()
+		sent.expect(t, QR)
+		if reads != 2 || resets != 1 || len(sent) != 0 {
+			t.Fatal("stale BARS result or missing reset")
+		}
+	})
+}
+
 type syntheticTransport struct{}
 
 func (syntheticTransport) RoundTrip(*http.Request) (*http.Response, error) {

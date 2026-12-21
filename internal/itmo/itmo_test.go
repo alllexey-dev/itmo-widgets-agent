@@ -139,6 +139,22 @@ func TestRefresh(t *testing.T) {
 	}
 }
 
+func TestRefreshPreservesOnlyUnexpiredSSOWithoutExtendingIt(t *testing.T) {
+	for _, remaining := range []time.Duration{-time.Second, 0, time.Hour} {
+		f := fake.NewITMO(t)
+		c := newClient(f)
+		item := &state.SingleSignOn{Value: "synthetic-only", ExpiresAt: fake.Now.Add(remaining)}
+		c.SetSession(&state.Session{Isu: 1, Sid: "sid-1", ExpiresAt: fake.Now.Add(24 * time.Hour), RefreshToken: "R0", SSO: item})
+		if err := c.Refresh(t.Context()); err != nil {
+			t.Fatal("refresh failed")
+		}
+		got := c.Session().SSO
+		if remaining <= 0 && got != nil || remaining > 0 && (got == nil || *got != *item) {
+			t.Fatal("wrong SSO lifetime after refresh")
+		}
+	}
+}
+
 func TestLogout(t *testing.T) {
 	tests := []struct {
 		name    string

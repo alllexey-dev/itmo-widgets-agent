@@ -28,6 +28,43 @@ func (stopView) Link(string, time.Time) error { return stopAtQR }
 func (stopView) Opened()                      { panic("unexpected claim") }
 func (stopView) Paired(int64)                 { panic("unexpected pairing") }
 
+func TestOptionalSSOIsOffByDefaultAndOnlyRequestedForNewPairings(t *testing.T) {
+	for _, renew := range []bool{false, true} {
+		env := map[string]string{"IW_STATE_DIR": t.TempDir(), "IW_WATCH": "1", "IW_SSO": "1"}
+		cfg, err := config.Load(func(k string) string { return env[k] })
+		if err != nil {
+			t.Fatal(err)
+		}
+		a := Build(cfg, backend.BuildInfo{Version: "test"}, slog.New(slog.DiscardHandler), func() time.Time { return fake.Now })
+		if renew {
+			if err := a.Files.SaveToken(fake.AgentToken); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var got []backend.GrantRequest
+		a.Backend.HTTP.Transport = pairingTransport(func(r *http.Request) (*http.Response, error) {
+			var req backend.ChallengeRequest
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				t.Fatal(err)
+			}
+			got = req.Grants
+			w := httptest.NewRecorder()
+			_, _ = io.WriteString(w, `{"success":true,"data":{"challengeId":"`+fake.ChallengeID+`","code":"ABCD2345","claimSecret":"synthetic"}}`)
+			return w.Result(), nil
+		})
+		err = a.PairFlow("synthetic", "test", stopView{}).Pair(t.Context(), renew)
+		refresh := backend.GrantRequest{ID: backend.RefreshGrantID, Required: true}
+		want := []backend.GrantRequest{refresh}
+		if !renew {
+			want = []backend.GrantRequest{{ID: "widgets:sport"}, refresh, {ID: "widgets:watch:schedule"}, {ID: "widgets:watch:marks"},
+				{ID: "widgets:watch:qr"}, {ID: "itmo:sso"}, {ID: "widgets:watch:bars"}}
+		}
+		if !errors.Is(err, stopAtQR) || !reflect.DeepEqual(got, want) {
+			t.Fatalf("renew=%t: wrong grant selection", renew)
+		}
+	}
+}
+
 // Exercise environment -> agent -> pairing flow -> actual protocol-2 JSON. Intercept
 // every request before DNS and stop at the QR, without calling the ITMO client.
 func TestWatchPairing(t *testing.T) {

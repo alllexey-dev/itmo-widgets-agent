@@ -96,9 +96,14 @@ another agent runs with this directory and `run` exits. Closing the listener rem
   which the contract's summary leaves out. `internal/pair/pair_test.go` holds an independent sender that must keep
   passing.
 - Both QR operations now ask for protocol 2 with `grants`. Only CONNECT requests the Widgets features.
-  The only ITMO item the agent keeps is the required My ITMO refresh item. Before a first refresh, the
+  The agent requires the My ITMO refresh item. Only a new watch-aware CONNECT with
+  `IW_SSO=1` may also receive the agent's own SSO after the user confirms it on the phone.
+  Before a first refresh, the
   account, connection, client id, grant and session must match the server's view. The QR fragment is still
-  `v1.`; the payload version and the link format are separate. No SSO or persistent pairing key.
+  `v1.`; the payload version and the link format are separate. No persistent pairing key.
+  Protect a login containing SSO with AES-GCM using a key derived from the connection token
+  with HKDF. The token and login together are sensitive. Do not retain an expired cookie,
+  extend its lifetime on refresh or downgrade the protected login after the cookie expires.
 - `internal/delivery` is the isolated recovery step for the
   [deferred sign-in pilot](https://github.com/alllexey-dev/itmo-widgets-backend/pull/101).
   It is not called by `run` or `pair`. Only the session owner can register a deliberately retained
@@ -231,10 +236,11 @@ It exports public tabs from docs.google.com with no credentials, checks every re
 10 s deadline and 5 MiB limit. Leave non-CSV sheets and incomplete results to the phone.
 
 `backend.Client.Signal` is a `watch.Signal`: one authenticated `POST /api/client/signals` containing only
-`kinds` (`schedule`, `marks`, `qr`, `sheets`). A success means accepted, not delivered. The watcher retries a failed
+`kinds` (`schedule`, `marks`, `qr`, `sheets`, `bars`). A success means accepted, not delivered. The watcher retries a failed
 batch after one minute, outside source calls. `watch.Watcher.RunGranted` reads `GET /api/client/me`
 before a round, including after a restart. No current grant, no source read. `watch:marks`
-covers both My ITMO marks and the sheet inputs. BARS is not enabled. The old Backend and a sport-only
+covers both My ITMO marks and the sheet inputs. BARS needs both `itmo:sso` and `watch:bars`.
+The old Backend and a sport-only
 connection supply no watch grants; the binary cannot add them to a user's connection.
 
 The event loop owns the session and saves the fingerprint snapshot to `state.json` with its cursor.
@@ -252,10 +258,13 @@ If another process replaced the connection token during a long poll, stop the
 old run rather than act on stale bookings or delete the replacement on a 401.
 This is different from an ordinary renewal, which keeps the connection token.
 
-### BARS feasibility test
+### BARS checks
 
-The test-only projection in `internal/watch/project/bars_projection_test.go` works from synthetic
-MyItmoApi replies. It does not sign in, store a cookie, poll BARS or request a new grant. The
+The approved source in `internal/bars` follows the MyItmoApi BARS login, current user,
+disciplines, groups and student journals. Only the fixed ITMO.ID authorization endpoint
+receives the separate login. Check the exact callback and state and exchange the code
+only at the fixed BARS endpoint. Never follow redirects. BARS headers, the working cookie
+and comparisons stay in memory. Persist at most an undelivered hint for this source. The
 discipline list identifies plans but does not contain their checkpoint marks. The first matching
 group or flow identifies the journal for a plan. Only a journal for the expected owner and plan
 can establish an observation. Neither a missing journal nor a changed total alone is a new mark.
@@ -267,9 +276,8 @@ differs, discard the batch. Leave ambiguous and course-project journals to the p
 Reading both directories and checking the period twice costs four requests in addition to the
 journals. Ten plans every five minutes would cost 168 requests an hour, before authentication.
 An hourly directory refresh and two journals per five-minute round cost 50 requests with twelve
-rounds, or 58 with fourteen. The last of ten plans then waits about 25 minutes. A future adapter
-must respect the hard host limit even with jitter and retries, and require a separately approved
-SSO grant. Do not spend the sport allowance or change the shared web selection.
+rounds, or 58 with fourteen. The last of ten plans then waits about 25 minutes. Respect the
+watch allowance even on retries. Do not spend the sport allowance or change the shared web selection.
 
 ## Rules
 

@@ -48,6 +48,7 @@ type Agent struct {
 
 	version     string
 	watchOrigin string
+	offerSSO    bool
 	// handle processes one event; tests replace it.
 	handle      func(context.Context, backend.Event) error
 	st          state.State
@@ -72,6 +73,7 @@ func Build(cfg config.Config, build backend.BuildInfo, log *slog.Logger, now fun
 		ITMO:        &itmo.Client{HTTP: itmoHTTP, TokenURL: itmo.DefaultTokenURL, BaseURL: itmo.DefaultBaseURL, UserAgent: ua, Now: now},
 		Features:    cfg.Features,
 		watchOrigin: cfg.WatchOrigin,
+		offerSSO:    cfg.OfferSSO,
 		Log:         log,
 		Now:         now,
 		Sleep:       sleep,
@@ -109,7 +111,8 @@ func (a *Agent) PairFlow(name, version string, view pair.View) *pair.Flow {
 	}
 	return &pair.Flow{
 		Backend: a.Backend, ITMO: a.ITMO, Files: a.Files, Origin: u.Scheme + "://" + u.Host,
-		Name: name, Version: version, Scopes: scopes, WatchOrigin: a.watchOrigin, View: view, Log: a.Log, Now: a.Now, Sleep: a.Sleep,
+		Name: name, Version: version, Scopes: scopes, WatchOrigin: a.watchOrigin, OfferSSO: a.offerSSO,
+		View: view, Log: a.Log, Now: a.Now, Sleep: a.Sleep,
 	}
 }
 

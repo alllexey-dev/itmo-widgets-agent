@@ -1,12 +1,16 @@
-// The BARS adapter is a fixture-only experiment. Keep it out of the binary.
 package project
 
 import (
+	"errors"
 	"math"
 	"regexp"
 	"strconv"
 	"strings"
 )
+
+// ErrBarsCourse distinguishes a known unsupported journal from a failed read.
+// The phone handles course projects; the agent may check the next plan.
+var ErrBarsCourse = errors.New("course project left to the phone")
 
 // BarsPeriod describes an already-selected period, not a request to change
 // the account setting shared with the website. Check before and after reads;
@@ -147,8 +151,13 @@ func (old BarsPlan) Observe(period BarsPeriod, ref BarsReference, reply Reply) (
 		return old, false, errIncomplete
 	}
 	plan, m := j.Headers.Plan, j.Students[0].Marks
-	if plan.ID != ref.PlanID || plan.Year != period.year || plan.CourseProject == nil || *plan.CourseProject ||
-		plan.Regular == nil || m.Total == nil || m.Regular == nil || m.Approvals == nil {
+	if plan.ID != ref.PlanID || plan.Year != period.year || plan.CourseProject == nil {
+		return old, false, errIncomplete
+	}
+	if *plan.CourseProject {
+		return old, false, ErrBarsCourse
+	}
+	if plan.Regular == nil || m.Total == nil || m.Regular == nil || m.Approvals == nil {
 		return old, false, errIncomplete
 	}
 	seen := map[int64]bool{}
@@ -211,7 +220,10 @@ func (old BarsPlan) Observe(period BarsPeriod, ref BarsReference, reply Reply) (
 	if old.period != period || old.id != next.id {
 		return next, false, nil
 	}
-	changed := next.statement != old.statement && (next.statement.rate != "" || next.statement.absent)
+	if next.statement.rate == "" && !next.statement.absent {
+		next.statement = old.statement
+	}
+	changed := next.statement != old.statement
 	for id, mark := range next.marks {
 		prev, known := old.marks[id]
 		if !known || math.Abs(prev.score-mark.score) >= 0.005 || prev.absent != mark.absent {

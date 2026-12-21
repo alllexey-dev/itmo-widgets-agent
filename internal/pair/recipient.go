@@ -27,7 +27,7 @@ func (t *Target) OpenForRetention(sealed, challengeID, kind string, now time.Tim
 	if kind != KindConnect && kind != KindRenew {
 		return Bundle{}, Recipient{}, ErrBundle
 	}
-	b, err := t.open(sealed, challengeID, kind, now, true)
+	b, err := t.open(sealed, challengeID, kind, now, retainForDelivery)
 	if err != nil {
 		return Bundle{}, Recipient{}, err
 	}

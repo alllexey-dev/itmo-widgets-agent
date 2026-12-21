@@ -35,13 +35,16 @@ type Session struct {
 	Isu int64 `json:"isu"`
 	// Sid and ExpiresAt name the session at ITMO.ID: it ends at ExpiresAt, 90 days after the sign-in on the phone,
 	// however often it refreshes.
-	Sid              string    `json:"sid"`
-	ExpiresAt        time.Time `json:"expiresAt"`
-	RefreshToken     string    `json:"refreshToken"`
-	RefreshExpiresAt time.Time `json:"refreshExpiresAt"`
-	AccessToken      string    `json:"accessToken,omitempty"`
-	AccessExpiresAt  time.Time `json:"accessExpiresAt"`
-	RefreshedAt      time.Time `json:"refreshedAt"`
+	Sid              string        `json:"sid"`
+	ExpiresAt        time.Time     `json:"expiresAt"`
+	RefreshToken     string        `json:"refreshToken"`
+	RefreshExpiresAt time.Time     `json:"refreshExpiresAt"`
+	AccessToken      string        `json:"accessToken,omitempty"`
+	AccessExpiresAt  time.Time     `json:"accessExpiresAt"`
+	RefreshedAt      time.Time     `json:"refreshedAt"`
+	SSO              *SingleSignOn `json:"-"`
+	// Copy this marker on refresh, including when the optional grant expires.
+	protectedFor sessionBinding
 }
 
 func (Session) String() string       { return "Session[redacted]" }
@@ -154,10 +157,11 @@ func (f Files) SaveToken(token string) error {
 // CreatePair stages each file on its own volume. A running service wakes up on
 // the token, so publish it last. Neither link can replace a concurrent pairing.
 func (f Files) CreatePair(token string, session Session) error {
-	b, err := json.Marshal(session)
+	b, err := encodeSession(session, token)
 	if err != nil {
 		return err
 	}
+	defer clear(b)
 	return publish(f.TokenPath, []byte(token+"\n"), 0o600, func(stagedToken, tokenPath string) error {
 		return publish(f.SessionPath(), b, 0o600, func(stagedSession, path string) error {
 			if err := os.Link(stagedSession, path); err != nil {
@@ -195,7 +199,9 @@ func (f Files) Session() (s Session, mtime int64, ok bool, err error) {
 	if err != nil {
 		return Session{}, 0, false, err
 	}
-	if err := json.Unmarshal(b, &s); err != nil || !s.Valid() {
+	defer clear(b)
+	s, err = f.decodeSession(b)
+	if err != nil || !s.Valid() {
 		return Session{}, 0, false, errors.New("session.json is damaged")
 	}
 	return s, info.ModTime().UnixNano(), true, nil
@@ -210,10 +216,18 @@ func (f Files) SessionMtime() (int64, bool) {
 }
 
 func (f Files) SaveSession(s Session) (int64, error) {
-	b, err := json.Marshal(s)
+	var token string
+	if s.protected() {
+		var err error
+		if token, err = f.Token(); err != nil {
+			return 0, err
+		}
+	}
+	b, err := encodeSession(s, token)
 	if err != nil {
 		return 0, err
 	}
+	defer clear(b)
 	if err := WriteAtomic(f.SessionPath(), b, 0o600); err != nil {
 		return 0, err
 	}

@@ -216,6 +216,7 @@ func (c *Client) SyncSport(ctx context.Context, lessonIDs []int64) error {
 const (
 	AgentClientID  = "itmo-widgets-agent"
 	RefreshGrantID = "itmo:refresh:student-personal-cabinet"
+	SSOGrantID     = "itmo:sso"
 )
 
 // GrantRequest leaves Required unset to use the registered default.

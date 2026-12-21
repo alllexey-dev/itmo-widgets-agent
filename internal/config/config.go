@@ -28,6 +28,7 @@ type Config struct {
 	Name        string
 	Features    map[string]bool
 	WatchOrigin string // exact server for an explicit watch request on a new pairing
+	OfferSSO    bool   // ask whether to include a separate optional ITMO.ID grant for BARS
 	// UI is "auto" (a screen on a terminal, plain logs otherwise), "tui" or "plain".
 	UI       string
 	LogLevel slog.Level
@@ -75,6 +76,16 @@ func Load(getenv func(string) string) (Config, error) {
 		default:
 			return Config{}, fmt.Errorf("%s must be 0 or 1", flag)
 		}
+	}
+	switch get("IW_SSO", "0") {
+	case "0":
+	case "1":
+		if cfg.WatchOrigin == "" || get("IW_WATCH", "0") != "1" {
+			return Config{}, errors.New("IW_SSO requires IW_WATCH=1 on the official Backend")
+		}
+		cfg.OfferSSO = true
+	default:
+		return Config{}, errors.New("IW_SSO must be 0 or 1")
 	}
 	if cfg.Name, err = cleanName(cfg.Name); err != nil {
 		return Config{}, err

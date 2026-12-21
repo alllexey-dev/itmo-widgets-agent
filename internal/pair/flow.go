@@ -39,6 +39,7 @@ type Flow struct {
 	// Scopes requested at CONNECT; nil keeps the defaults, an explicit empty list disables pairing.
 	Scopes      []string
 	WatchOrigin string
+	OfferSSO    bool
 	View        View
 	Log         *slog.Logger
 	Now         func() time.Time
@@ -108,14 +109,18 @@ func (f *Flow) Pair(ctx context.Context, renew bool) error {
 		}
 		token, newToken = claim.Token, claim.Token
 	}
-	bundle, err := t.Open(claim.SealedBundle, ch.ID, kind, f.Now())
+	mode := refreshOnly
+	if !renew && f.OfferSSO && f.watchAllowed() {
+		mode = optionalSSO
+	}
+	bundle, err := t.open(claim.SealedBundle, ch.ID, kind, f.Now(), mode)
 	if err != nil {
 		f.abandon(ctx, newToken, "")
 		return err
 	}
 	c := *f.ITMO
 	c.Save = nil
-	c.SetSession(&state.Session{Isu: bundle.Isu, Sid: bundle.Itmo.Sid, ExpiresAt: bundle.Itmo.ExpiresAt,
+	c.SetSession(&state.Session{Isu: bundle.Isu, Sid: bundle.Itmo.Sid, ExpiresAt: bundle.Itmo.ExpiresAt, SSO: bundle.sso,
 		RefreshToken: bundle.Itmo.RefreshToken, RefreshExpiresAt: bundle.Itmo.RefreshExpiresAt})
 	if err := f.finish(ctx, token, claim.Connection.ID, newToken != "", &c); err != nil {
 		f.abandon(ctx, newToken, c.Session().RefreshToken)
@@ -124,10 +129,14 @@ func (f *Flow) Pair(ctx context.Context, renew bool) error {
 	return nil
 }
 
+func (f *Flow) watchAllowed() bool {
+	return (f.WatchOrigin == config.DefaultBackendURL || f.WatchOrigin == config.DevBackendURL) &&
+		f.Backend.BaseURL == f.WatchOrigin && f.Origin == f.WatchOrigin
+}
+
 // Only an explicit CONNECT on the configured official origin may offer watch grants.
 func (f *Flow) connect(ctx context.Context, req backend.ChallengeRequest) (backend.Challenge, error) {
-	if (f.WatchOrigin != config.DefaultBackendURL && f.WatchOrigin != config.DevBackendURL) ||
-		f.Backend.BaseURL != f.WatchOrigin || f.Origin != f.WatchOrigin {
+	if !f.watchAllowed() {
 		return f.Backend.CreatePairing(ctx, req)
 	}
 
@@ -139,8 +148,13 @@ func (f *Flow) connect(ctx context.Context, req backend.ChallengeRequest) (backe
 		{ID: "widgets:watch:marks"},
 		{ID: "widgets:watch:qr"},
 	})
+	if f.OfferSSO {
+		extended.Grants = append(extended.Grants,
+			backend.GrantRequest{ID: backend.SSOGrantID},
+			backend.GrantRequest{ID: "widgets:watch:bars"})
+	}
 	ch, err := client.CreatePairing(ctx, extended)
-	if f.WatchOrigin != config.DevBackendURL || backend.StatusOf(err) != http.StatusBadRequest ||
+	if f.OfferSSO || f.WatchOrigin != config.DevBackendURL || backend.StatusOf(err) != http.StatusBadRequest ||
 		backend.CodeOf(err) != "invalid_request_data" || ctx.Err() != nil {
 		return ch, err
 	}
@@ -198,9 +212,17 @@ func (f *Flow) finish(ctx context.Context, token, claimedID string, saveToken bo
 		return ErrOtherAccount
 	}
 	conn := me.Connection
+	grants := conn.ItmoGrants
+	approved := len(grants) == 1 && grants[0] == backend.RefreshGrantID
+	if c.Session().SSO != nil {
+		// Before the first status report a newly approved session is still "none".
+		approved = saveToken && conn.Client == "agent" && conn.RevokedAt == nil &&
+			(conn.ItmoStatus == "none" || conn.ItmoStatus == "ok") &&
+			len(grants) == 2 && slices.Contains(grants, backend.RefreshGrantID) && slices.Contains(grants, backend.SSOGrantID)
+	}
 	if claimedID == "" || conn.ID != claimedID || conn.ClientID != backend.AgentClientID ||
 		conn.Itmo == nil || conn.Itmo.Sid != c.Session().Sid || !conn.Itmo.ExpiresAt.After(f.Now()) ||
-		len(conn.ItmoGrants) != 1 || conn.ItmoGrants[0] != backend.RefreshGrantID {
+		!approved {
 		return ErrBundle
 	}
 	if err := c.Refresh(ctx); err != nil {
@@ -208,6 +230,9 @@ func (f *Flow) finish(ctx context.Context, token, claimedID string, saveToken bo
 			return ErrSessionRejected
 		}
 		return fmt.Errorf("ITMO.ID недоступен, попробуйте позже: %w", err)
+	}
+	if c.Session().SSO == nil && slices.Contains(grants, backend.SSOGrantID) {
+		return ErrBundle
 	}
 	if saveToken {
 		if err := f.Files.CreatePair(token, *c.Session()); err != nil {

@@ -21,6 +21,7 @@ const (
 	Marks    Kind = "marks"
 	QR       Kind = "qr"
 	Sheets   Kind = "sheets"
+	Bars     Kind = "bars"
 
 	pollInterval  = 5 * time.Minute
 	retryInterval = time.Minute
@@ -28,6 +29,13 @@ const (
 
 // Like the sport executor, use Moscow's fixed offset so scratch images need no tzdata.
 var moscow = time.FixedZone("MSK", 3*60*60)
+
+// BarsSource owns its in-memory comparison. Check reports changes, not grades or journals.
+// Reset must be quick and safe alongside a cancelled Check. A new grant starts fresh.
+type BarsSource interface {
+	Check(ctx context.Context, yearStart, half int) (bool, error)
+	Reset()
+}
 
 // Sources return complete answers only; partial data, a budget refusal or no session
 // must return an error. Nil callbacks are unavailable. Carry the supplied context
@@ -39,6 +47,7 @@ type Sources struct {
 	Marks  func(ctx context.Context, yearStart, half int) ([]Mark, error)
 	QR     func(context.Context) (string, error)
 	Sheets *SheetSource
+	Bars   BarsSource
 }
 
 // Signal succeeds for the entire batch or returns an error to retry. It never receives
@@ -50,6 +59,7 @@ type source struct {
 	interval time.Duration
 	fetch    func(context.Context, time.Time) (checkpoint, error)
 	recheck  func(context.Context, time.Time) (checkpoint, error) // optional plan check before a delayed hint
+	reset    func()                                               // discard in-memory observations on revocation
 
 	enabled     bool
 	next, retry time.Time
@@ -126,6 +136,13 @@ func New(now func() time.Time, sources Sources, signal Signal, previous State) *
 	if s := sources.Sheets; s != nil && s.Plans != nil && s.OpenCSV != nil {
 		add(Sheets, 0, s.fetcher(false)).recheck = s.fetcher(true)
 	}
+	if b := sources.Bars; b != nil {
+		add(Bars, 0, func(ctx context.Context, now time.Time) (checkpoint, error) {
+			year, half := studyHalf(now)
+			changed, err := b.Check(ctx, year, half)
+			return checkpoint{Pending: changed}, err
+		}).reset = b.Reset
+	}
 	return w
 }
 
@@ -151,6 +168,9 @@ func (w *Watcher) setEnabled(kinds []Kind, wake bool) {
 		if s.cancel != nil {
 			s.cancel()
 		}
+		if !enabled && s.reset != nil {
+			s.reset()
+		}
 		s.enabled, s.next, s.retry = enabled, time.Time{}, time.Time{}
 	}
 	if changed && wake {
@@ -167,6 +187,13 @@ func (w *Watcher) Snapshot() State {
 	defer w.mu.Unlock()
 	out := make(State, len(w.state))
 	for k, c := range w.state {
+		// No BARS baseline on disk. Keep only a queued, unacknowledged hint.
+		if k == Bars {
+			if c.Pending {
+				out[k] = checkpoint{Pending: true}
+			}
+			continue
+		}
 		out[k] = c.clone()
 	}
 	return out

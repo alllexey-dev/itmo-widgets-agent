@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- On a new pairing with `IW_WATCH=1 IW_SSO=1`, offer a separate ITMO.ID sign-in and
+  a BARS check. Both are off until explicitly selected on the phone. A session with
+  SSO is encrypted on disk. A BARS check reads only the owner's selected current
+  term, never changes it and signals only the source name.
+
 - A slow `unpair` targets the original connection even if another terminal
   finishes a new QR while the first command waits for logout or revocation.
 - A failed first pairing no longer leaves a revoked token blocking the next `pair`.

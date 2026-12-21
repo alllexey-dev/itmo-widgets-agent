@@ -13,10 +13,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"time"
 
 	"github.com/alllexey-dev/itmo-widgets-agent/internal/backend"
+	"github.com/alllexey-dev/itmo-widgets-agent/internal/state"
 )
 
 const (
@@ -92,6 +94,7 @@ func ParseUUID(s string) ([16]byte, error) {
 type Bundle struct {
 	Isu            int64
 	deliverySender []byte
+	sso            *state.SingleSignOn
 	Itmo           struct {
 		Sid              string
 		ExpiresAt        time.Time
@@ -125,12 +128,20 @@ func (Bundle) GoString() string { return "Bundle[redacted]" }
 
 var ErrBundle = errors.New("the sealed session does not match this pairing")
 
+type bundleMode uint8
+
+const (
+	refreshOnly bundleMode = iota
+	optionalSSO
+	retainForDelivery
+)
+
 // Open decrypts the sealed bundle (enc || ciphertext, base64url) and checks that it belongs to this challenge.
 func (t *Target) Open(sealed, challengeID, kind string, now time.Time) (Bundle, error) {
-	return t.open(sealed, challengeID, kind, now, false)
+	return t.open(sealed, challengeID, kind, now, refreshOnly)
 }
 
-func (t *Target) open(sealed, challengeID, kind string, now time.Time, retain bool) (Bundle, error) {
+func (t *Target) open(sealed, challengeID, kind string, now time.Time, mode bundleMode) (Bundle, error) {
 	var b Bundle
 	id, err := ParseUUID(challengeID)
 	if err != nil {
@@ -155,10 +166,10 @@ func (t *Target) open(sealed, challengeID, kind string, now time.Time, retain bo
 		return Bundle{}, fmt.Errorf("%w: issued too long ago", ErrBundle)
 	}
 	// Legacy QR handling ignores extra items. The delivery pilot is refresh-only.
-	if retain && len(wire.Itmo.Items) != 1 {
-		return Bundle{}, ErrBundle
-	}
-	if retain {
+	if mode == retainForDelivery {
+		if len(wire.Itmo.Items) != 1 {
+			return Bundle{}, ErrBundle
+		}
 		var encoded string
 		if json.Unmarshal(wire.DeliverySender, &encoded) != nil || len(encoded) > 256 {
 			return Bundle{}, ErrBundle
@@ -170,6 +181,18 @@ func (t *Target) open(sealed, challengeID, kind string, now time.Time, retain bo
 	}
 	b.Isu, b.Itmo.Sid, b.Itmo.ExpiresAt = wire.Isu, wire.Itmo.Sid, wire.Itmo.ExpiresAt
 	for _, item := range wire.Itmo.Items {
+		if item.Grant == backend.SSOGrantID {
+			if mode != optionalSSO || wire.Kind != KindConnect || b.sso != nil ||
+				!item.ExpiresAt.After(now) || !matchesIdentity(item.Value, wire.Itmo.Sid, item.ExpiresAt) {
+				return Bundle{}, ErrBundle
+			}
+			end := item.ExpiresAt
+			if wire.Itmo.ExpiresAt.Before(end) {
+				end = wire.Itmo.ExpiresAt
+			}
+			b.sso = &state.SingleSignOn{Value: item.Value, ExpiresAt: end}
+			continue
+		}
 		if item.Grant != backend.RefreshGrantID {
 			continue
 		}
@@ -182,4 +205,28 @@ func (t *Target) open(sealed, challengeID, kind string, now time.Time, retain bo
 		return Bundle{}, ErrBundle
 	}
 	return b, nil
+}
+
+// Match the phone's isolated login and expiry, never grant access from unverified
+// claims. Backend must separately confirm the grant and ITMO.ID authenticates it.
+func matchesIdentity(value, sid string, expires time.Time) bool {
+	parts := strings.Split(value, ".")
+	if len(parts) != 3 || parts[0] == "" || parts[2] == "" || strings.ContainsAny(value, " ,") ||
+		(&http.Cookie{Name: "KEYCLOAK_IDENTITY", Value: value}).Valid() != nil {
+		return false
+	}
+	raw, err := b64.DecodeString(strings.TrimRight(parts[1], "="))
+	if err != nil {
+		return false
+	}
+	defer clear(raw)
+	var claims struct {
+		SID     string `json:"sid"`
+		Legacy  string `json:"session_state"`
+		Expires int64  `json:"exp"`
+	}
+	if json.Unmarshal(raw, &claims) != nil || !time.Unix(claims.Expires, 0).Equal(expires) {
+		return false
+	}
+	return claims.SID == sid || claims.SID == "" && claims.Legacy == sid
 }
