@@ -37,12 +37,12 @@ type Flow struct {
 	Name    string
 	Version string
 	// Scopes requested at CONNECT; nil keeps the defaults, an explicit empty list disables pairing.
-	Scopes   []string
-	DevWatch bool
-	View     View
-	Log      *slog.Logger
-	Now      func() time.Time
-	Sleep    func(context.Context, time.Duration) error
+	Scopes      []string
+	WatchOrigin string
+	View        View
+	Log         *slog.Logger
+	Now         func() time.Time
+	Sleep       func(context.Context, time.Duration) error
 }
 
 // A renewal replaces only the ITMO session, and cannot change Widgets permissions.
@@ -124,10 +124,10 @@ func (f *Flow) Pair(ctx context.Context, renew bool) error {
 	return nil
 }
 
-// Only a new dev QR may offer watch grants. The server validates registration
-// before creating a challenge; no discovery or extra permissions on renewal.
+// Only an explicit CONNECT on the configured official origin may offer watch grants.
 func (f *Flow) connect(ctx context.Context, req backend.ChallengeRequest) (backend.Challenge, error) {
-	if !f.DevWatch || f.Backend.BaseURL != config.DevBackendURL || f.Origin != config.DevBackendURL {
+	if (f.WatchOrigin != config.DefaultBackendURL && f.WatchOrigin != config.DevBackendURL) ||
+		f.Backend.BaseURL != f.WatchOrigin || f.Origin != f.WatchOrigin {
 		return f.Backend.CreatePairing(ctx, req)
 	}
 
@@ -140,10 +140,11 @@ func (f *Flow) connect(ctx context.Context, req backend.ChallengeRequest) (backe
 		{ID: "widgets:watch:qr"},
 	})
 	ch, err := client.CreatePairing(ctx, extended)
-	if backend.StatusOf(err) != http.StatusBadRequest || backend.CodeOf(err) != "invalid_request_data" || ctx.Err() != nil {
+	if f.WatchOrigin != config.DevBackendURL || backend.StatusOf(err) != http.StatusBadRequest ||
+		backend.CodeOf(err) != "invalid_request_data" || ctx.Err() != nil {
 		return ch, err
 	}
-	// The registry may not yet include all three grants. Retry once with exactly the
+	// The dev registry may not yet include all three grants. Retry once with exactly the
 	// original grant set, never after a lost response, denial or rate limit.
 	f.Log.Warn("watch grant request rejected; requesting the standard dev pairing instead")
 	return client.CreatePairing(ctx, req)

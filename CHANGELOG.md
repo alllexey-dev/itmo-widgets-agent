@@ -6,9 +6,9 @@
   finishes a new QR while the first command waits for logout or revocation.
 - A failed first pairing no longer leaves a revoked token blocking the next `pair`.
   A QR still open when another connection is installed no longer replaces that connection.
-- On the development Backend only, `IW_DEV_WATCH=1` lets a new pairing offer optional
-  schedule, grade (including sheet) and pass checks. Existing connections, renewals and
-  production pairing are unchanged.
+- `IW_WATCH=1` lets a new pairing on the production or development service offer optional
+  schedule, grade (including sheet) and pass checks. Default pairing, renewals and existing
+  connections are unchanged. `IW_DEV_WATCH` still works only on development.
 - Pairing and QR renewal use protocol 2, with grants on the phone and My ITMO access in `status`.
   Existing sessions need no migration. An older phone may need an app update before scanning a new QR.
 - Test recovery from an encrypted local record after a lost acknowledgement without refreshing twice.

@@ -30,7 +30,7 @@ func (stopView) Paired(int64)                 { panic("unexpected pairing") }
 
 // Exercise environment -> agent -> pairing flow -> actual protocol-2 JSON. Intercept
 // every request before DNS and stop at the QR, without calling the ITMO client.
-func TestDevWatchPairing(t *testing.T) {
+func TestWatchPairing(t *testing.T) {
 	const dev = "https://dev.widgets.alllexey.dev"
 	const rejected = "invalid_request_data"
 	refresh := backend.GrantRequest{ID: backend.RefreshGrantID, Required: true}
@@ -38,32 +38,42 @@ func TestDevWatchPairing(t *testing.T) {
 	normal := []backend.GrantRequest{sport, refresh}
 	withWatch := []backend.GrantRequest{sport, refresh, {ID: "widgets:watch:schedule"}, {ID: "widgets:watch:marks"}, {ID: "widgets:watch:qr"}}
 	for _, tt := range []struct {
-		name, base, flag string
-		renew            bool
-		status           int
-		code             string
-		want             [][]backend.GrantRequest
-		showQR           bool
+		name, base, devFlag, flag string
+		renew                     bool
+		status                    int
+		code                      string
+		want                      [][]backend.GrantRequest
+		showQR                    bool
 	}{
-		{"default unchanged", "", "", false, 200, "", [][]backend.GrantRequest{normal}, true},
-		{"production ignores flag", config.DefaultBackendURL, "1", false, 200, "", [][]backend.GrantRequest{normal}, true},
-		{"different host", dev + ".invalid", "1", false, 200, "", [][]backend.GrantRequest{normal}, true},
-		{"different path", dev + "/proxy", "1", false, 200, "", [][]backend.GrantRequest{normal}, true},
-		{"dev default unchanged", dev, "", false, 200, "", [][]backend.GrantRequest{normal}, true},
-		{"dev disabled", dev, "0", false, 200, "", [][]backend.GrantRequest{normal}, true},
-		{"dev enabled", dev + "/", "1", false, 200, "", [][]backend.GrantRequest{withWatch}, true},
-		{"renewal never widens", dev, "1", true, 200, "", [][]backend.GrantRequest{{refresh}}, true},
-		{"missing registration", dev, "1", false, 400, rejected, [][]backend.GrantRequest{withWatch, normal}, true},
-		{"fallback also rejected", dev, "1", false, 400, rejected, [][]backend.GrantRequest{withWatch, normal}, false},
-		{"other bad request", dev, "1", false, 400, "invalid_request", [][]backend.GrantRequest{withWatch}, false},
-		{"access denied", dev, "1", false, 403, "permission_denied", [][]backend.GrantRequest{withWatch}, false},
-		{"rate limit", dev, "1", false, 429, "rate_limited", [][]backend.GrantRequest{withWatch}, false},
-		{"unavailable", dev, "1", false, 503, rejected, [][]backend.GrantRequest{withWatch}, false},
-		{"lost reply", dev, "1", false, 0, "", [][]backend.GrantRequest{withWatch}, false},
-		{"redirect", dev, "1", false, 307, "", [][]backend.GrantRequest{withWatch}, false},
+		{"default unchanged", "", "", "", false, 200, "", [][]backend.GrantRequest{normal}, true},
+		{"production ignores legacy flag", config.DefaultBackendURL, "1", "", false, 200, "", [][]backend.GrantRequest{normal}, true},
+		{"different host", dev + ".invalid", "1", "", false, 200, "", [][]backend.GrantRequest{normal}, true},
+		{"different path", dev + "/proxy", "1", "", false, 200, "", [][]backend.GrantRequest{normal}, true},
+		{"production opt-in", "", "", "1", false, 200, "", [][]backend.GrantRequest{withWatch}, true},
+		{"production trailing slash", config.DefaultBackendURL + "/", "", "1", false, 200, "", [][]backend.GrantRequest{withWatch}, true},
+		{"production disabled", config.DefaultBackendURL, "", "0", false, 200, "", [][]backend.GrantRequest{normal}, true},
+		{"production renewal unchanged", config.DefaultBackendURL, "", "1", true, 200, "", [][]backend.GrantRequest{{refresh}}, true},
+		{"production no downgrade", config.DefaultBackendURL, "", "1", false, 400, rejected, [][]backend.GrantRequest{withWatch}, false},
+		{"production no redirect", config.DefaultBackendURL, "", "1", false, 307, "", [][]backend.GrantRequest{withWatch}, false},
+		{"custom backend", config.DefaultBackendURL + ".invalid", "", "1", false, 200, "", [][]backend.GrantRequest{normal}, true},
+		{"custom path", config.DefaultBackendURL + "/proxy", "", "1", false, 200, "", [][]backend.GrantRequest{normal}, true},
+		{"dev default unchanged", dev, "", "", false, 200, "", [][]backend.GrantRequest{normal}, true},
+		{"dev explicit opt-in", dev, "", "1", false, 200, "", [][]backend.GrantRequest{withWatch}, true},
+		{"explicit opt-out overrides dev flag", dev, "1", "0", false, 200, "", [][]backend.GrantRequest{normal}, true},
+		{"dev disabled", dev, "0", "", false, 200, "", [][]backend.GrantRequest{normal}, true},
+		{"dev enabled", dev + "/", "1", "", false, 200, "", [][]backend.GrantRequest{withWatch}, true},
+		{"renewal never widens", dev, "1", "", true, 200, "", [][]backend.GrantRequest{{refresh}}, true},
+		{"missing registration", dev, "1", "", false, 400, rejected, [][]backend.GrantRequest{withWatch, normal}, true},
+		{"fallback also rejected", dev, "1", "", false, 400, rejected, [][]backend.GrantRequest{withWatch, normal}, false},
+		{"other bad request", dev, "1", "", false, 400, "invalid_request", [][]backend.GrantRequest{withWatch}, false},
+		{"access denied", dev, "1", "", false, 403, "permission_denied", [][]backend.GrantRequest{withWatch}, false},
+		{"rate limit", dev, "1", "", false, 429, "rate_limited", [][]backend.GrantRequest{withWatch}, false},
+		{"unavailable", dev, "1", "", false, 503, rejected, [][]backend.GrantRequest{withWatch}, false},
+		{"lost reply", dev, "1", "", false, 0, "", [][]backend.GrantRequest{withWatch}, false},
+		{"redirect", dev, "1", "", false, 307, "", [][]backend.GrantRequest{withWatch}, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			env := map[string]string{"IW_STATE_DIR": t.TempDir(), "IW_BACKEND_URL": tt.base, "IW_DEV_WATCH": tt.flag}
+			env := map[string]string{"IW_STATE_DIR": t.TempDir(), "IW_BACKEND_URL": tt.base, "IW_DEV_WATCH": tt.devFlag, "IW_WATCH": tt.flag}
 			cfg, err := config.Load(func(k string) string { return env[k] })
 			if err != nil {
 				t.Fatal(err)

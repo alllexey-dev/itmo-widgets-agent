@@ -185,10 +185,11 @@ ITMO call needs the owner's decision.
 
 ## Checking for changes
 
-For a new CONNECT only, `IW_DEV_WATCH=1` on exactly `https://dev.widgets.alllexey.dev`
-adds optional `widgets:watch:schedule`, `widgets:watch:marks` and `widgets:watch:qr` to
+For a new CONNECT only, `IW_WATCH=1` on exactly `https://widgets.alllexey.dev` or
+`https://dev.widgets.alllexey.dev` (which also accepts the legacy `IW_DEV_WATCH` when
+`IW_WATCH` is absent) adds optional `widgets:watch:schedule`, `widgets:watch:marks` and `widgets:watch:qr` to
 the usual protocol-2 grants. There is no separate sheet grant. Backend's registry must
-allow all three. Only a 400 `invalid_request_data` at challenge creation permits one
+allow all three. Only a 400 `invalid_request_data` at challenge creation on dev permits one
 retry with the original grants; do not retry an uncertain create. A watch-aware phone
 must open with `?protocol=2&watch=1` and approve with `?watch=1`. The app chooses the
 grants. A successful QR alone proves no permission. A running agent uses the current
