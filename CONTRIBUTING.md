@@ -47,7 +47,10 @@ clock is injected.
 | `internal/agent` | the poll loop: cursor, dedup ids, backoff, 401 logout and wipe, waiting for a token, ITMO session state (`itmo=ok\|closed\|none`), `unpair`, health and status; `Loop` tracks a running loop for the screen and the socket |
 | `internal/control` | the running agent's Unix socket for `attach` and `status`: line-delimited JSON, owner-only |
 | `internal/backend` | Backend client for the routes an agent connection may call (`/api/client/**`, pairing, sport reports) |
-| `internal/watch` | change detection for schedule, marks, the pass and selected spreadsheet inputs |
+| `internal/watch` | change detection for schedule, marks, the pass, selected spreadsheet inputs and BARS |
+| `internal/bars` | reads the student's own current BARS journals |
+| `internal/delivery` | the dev-only deferred sign-in pilot |
+| `internal/fake` | `httptest` stand-ins for Backend, ITMO.ID and My ITMO, tests only |
 | `internal/sheetcsv` | bounded anonymous CSV reader, independent of the ITMO session |
 | `internal/itmo` | minimal ITMO.ID and My ITMO client (see below) |
 | `internal/sport` | booking on `SPORT_*_SIGN_LESSONS_PAYLOAD` events |
@@ -90,7 +93,8 @@ another agent runs with this directory and `run` exits. Closing the listener rem
 
 - Backend: `docs/contracts/connections.md` in
   [itmo-widgets-backend](https://github.com/alllexey-dev/itmo-widgets-backend). Event payloads are the push payloads
-  of `docs/contracts/notifications.md`. The design is ITMO.Widgets `vibe/plans/connected-clients-plan.md`.
+  of `docs/contracts/notifications.md`. The design is
+  [ADR 0040](https://github.com/alllexey-dev/ITMO.Widgets/blob/master/docs/adr/0040-client-platform.md) of ITMO.Widgets.
 - Pairing cryptography (HPKE suite, `info`, commitment, link) is the app's `PairingCrypto` byte for byte, from
   the ITMO.Widgets session hand-off design: `info` ends with `0x00 || s` and the link fragment starts with `v1.`,
   which the contract's summary leaves out. `internal/pair/pair_test.go` holds an independent sender that must keep
@@ -197,9 +201,8 @@ and use a new, empty `IW_STATE_DIR` for another pilot pairing.
 
 ## Sport refusals
 
-Deploy [Backend #100](https://github.com/alllexey-dev/itmo-widgets-backend/pull/100) before releasing this agent.
-Both the Kotlin and Go backends use the event ID `sport-<auto|free>:<entryId>:<attempt>` and send one lesson
-per reservation. Match it to `entry/my`: same queue, entry, attempt and lesson (`realLessonId` for auto);
+The refusal route is in Backend from 1.25.0 ([#100](https://github.com/alllexey-dev/itmo-widgets-backend/pull/100)).
+Backend uses the event ID `sport-<auto|free>:<entryId>:<attempt>` and sends one lesson per reservation. Match it to `entry/my`: same queue, entry, attempt and lesson (`realLessonId` for auto);
 check the event expiry, lesson end and 15-minute window from `lastNotifiedAt`. The current status must be
 `NOTIFIED` or `GAVE_UP_NOTIFYING` at the entry's own last attempt. Never infer the maximum from a release.
 
@@ -212,7 +215,7 @@ to third parties. On an older server consume the cursor of a friendship event wi
 
 ## The ITMO client exception
 
-In the ITMO.Widgets ecosystem [MyItmoApi](https://github.com/alllexey123/MyItmoApi) is the only client for official
+In the ITMO.Widgets ecosystem [MyItmoApi](https://github.com/alllexey-dev/my-itmo-api) is the only client for official
 ITMO endpoints. The agent is an approved exception, because MyItmoApi targets only the JVM and iOS. `internal/itmo`
 uses the following calls for sport and session maintenance:
 
