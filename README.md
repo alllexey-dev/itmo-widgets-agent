@@ -165,6 +165,9 @@ itmo-widgets-agent renew
 
 ## Настройки
 
+> Проверка изменений (`IW_WATCH`), БАРС (`IW_SSO`) и отчёт об отказе ИТМО появятся в релизе после 0.2.1.
+> Версия 0.2.1 эти переменные не знает и молча их пропускает. Своя версия: `itmo-widgets-agent version`.
+
 | Переменная | По умолчанию | Что это |
 |---|---|---|
 | `IW_BACKEND_URL` | `https://widgets.alllexey.dev` | сервер ITMO.Widgets |
@@ -178,8 +181,8 @@ itmo-widgets-agent renew
 | `IW_UI` | `auto` | `tui` - экран, `plain` - логи, `auto` - экран, только если запущен в терминале |
 | `IW_LOG_LEVEL` | `info` | `debug`, `info`, `warn` или `error` |
 
-Те же ключи можно записать в `$IW_STATE_DIR/agent.env` строками `KEY=VALUE`; переменные окружения
-важнее файла.
+Те же ключи, кроме `IW_STATE_DIR`, можно записать в `$IW_STATE_DIR/agent.env` строками `KEY=VALUE`;
+переменные окружения важнее файла.
 
 ## Приватность
 
