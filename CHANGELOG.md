@@ -1,5 +1,26 @@
 # Changelog
 
+## 1.0.0
+
+The first stable release, alongside ITMO.Widgets 2.4. Connections made by 0.2.x keep working with the access they
+already have.
+
+- Change checks (`IW_WATCH=1` when pairing with app 2.4): about every five minutes the agent looks at the schedule, the
+  record book, the connected sheets and the QR pass, only those allowed on the phone. On a change it asks the phone to
+  check the source; Backend learns the kind of change, never the data. The first reading raises no alert, and between
+  midnight and 06:00 Moscow time only the pass is reported.
+- BARS checks (`IW_SSO=1` with `IW_WATCH=1`): need full access to ITMO.ID, which is off on the phone until the user
+  turns it on. The session file is then encrypted with a key bound to the connection token.
+- Pairing uses protocol 2: the phone shows every permission and the ITMO sign-in separately. An app that is too old is
+  told to update. Updating the agent never widens an existing connection.
+- Sport: when My ITMO refuses a booking the agent rereads it and reports that very attempt, so Backend can close the
+  queue entry. A full lesson or an unclear answer leaves the queue as it is.
+- Own notifications through ntfy and the `friends` feature are gone: the ITMO.Widgets app notifies. `IW_NOTIFY_NTFY_URL`
+  is ignored.
+- A failed first pairing no longer blocks the next QR, a slow disconnect no longer revokes a new pairing, and a newer
+  sign-in is picked up after a missed cancellation.
+- Renewing the ITMO sign-in still takes a QR and lasts up to 90 days.
+
 ## Unreleased
 
 - On a new pairing with `IW_WATCH=1 IW_SSO=1`, offer a separate ITMO.ID sign-in and
