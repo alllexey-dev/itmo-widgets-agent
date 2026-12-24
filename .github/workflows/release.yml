@@ -38,7 +38,9 @@ jobs:
       - name: Draft GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" dist/* --draft --generate-notes --prerelease
+        run: |
+          pre=""; case "$GITHUB_REF_NAME" in v0.*|*-*) pre=--prerelease;; esac
+          gh release create "$GITHUB_REF_NAME" dist/* --draft --generate-notes $pre
       - uses: docker/setup-qemu-action@v3
       - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3
