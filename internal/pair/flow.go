@@ -172,7 +172,7 @@ func (f *Flow) watchAllowed() bool {
 		f.Backend.BaseURL == f.WatchOrigin && f.Origin == f.WatchOrigin
 }
 
-// Only an explicit CONNECT on the configured official origin may offer watch grants.
+// Only a CONNECT on the configured official origin may offer watch grants.
 func (f *Flow) connect(ctx context.Context, req backend.ChallengeRequest) (backend.Challenge, error) {
 	if !f.watchAllowed() {
 		return f.Backend.CreatePairing(ctx, req)

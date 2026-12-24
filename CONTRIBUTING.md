@@ -100,8 +100,8 @@ another agent runs with this directory and `run` exits. Closing the listener rem
   which the contract's summary leaves out. `internal/pair/pair_test.go` holds an independent sender that must keep
   passing.
 - Both QR operations now ask for protocol 2 with `grants`. Only CONNECT requests the Widgets features.
-  The agent requires the My ITMO refresh item. Only a new watch-aware CONNECT with
-  `IW_SSO=1` may also receive the agent's own SSO after the user confirms it on the phone.
+  The agent requires the My ITMO refresh item. Only a new watch-aware CONNECT
+  without `IW_SSO=0` may also receive the agent's own SSO after the user confirms it on the phone.
   Before a first refresh, the
   account, connection, client id, grant and session must match the server's view. The QR fragment is still
   `v1.`; the payload version and the link format are separate. No persistent pairing key.
@@ -231,10 +231,11 @@ ITMO call needs the owner's decision.
 
 ## Checking for changes
 
-For a new CONNECT only, `IW_WATCH=1` on exactly `https://widgets.alllexey.dev` or
-`https://dev.widgets.alllexey.dev` (which also accepts the legacy `IW_DEV_WATCH` when
-`IW_WATCH` is absent) adds optional `widgets:watch:schedule`, `widgets:watch:marks` and `widgets:watch:qr` to
-the usual protocol-2 grants. There is no separate sheet grant. Backend's registry must
+A new CONNECT on exactly `https://widgets.alllexey.dev` or `https://dev.widgets.alllexey.dev` offers
+the checks unless `IW_WATCH=0`: optional `widgets:watch:schedule`, `widgets:watch:marks` and `widgets:watch:qr` on
+top of the usual protocol-2 grants. Production also offers `itmo:sso` and `widgets:watch:bars` unless `IW_SSO=0`;
+dev does so only with `IW_SSO=1`, as its registry has no SSO. Dev accepts the legacy `IW_DEV_WATCH` when `IW_WATCH`
+is absent, and the delivery pilot offers only what is set. There is no separate sheet grant. Backend's registry must
 allow all three. Only a 400 `invalid_request_data` at challenge creation on dev permits one
 retry with the original grants; do not retry an uncertain create. A watch-aware phone
 must open with `?protocol=2&watch=1` and approve with `?watch=1`. The app chooses the

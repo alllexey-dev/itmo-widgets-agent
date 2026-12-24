@@ -28,8 +28,8 @@ type Config struct {
 	TokenFile   string
 	Name        string
 	Features    map[string]bool
-	WatchOrigin string // exact server for an explicit watch request on a new pairing
-	OfferSSO    bool   // ask whether to include a separate optional ITMO.ID grant for BARS
+	WatchOrigin string // exact official server whose new pairings offer the change checks
+	OfferSSO    bool   // offer the separate optional ITMO.ID grant and the BARS check too
 	DevDelivery bool   // separate dev-only retained pairing, never an upgrade of a regular login
 	// UI is "auto" (a screen on a terminal, plain logs otherwise), "tui" or "plain".
 	UI       string
@@ -66,24 +66,38 @@ func Load(getenv func(string) string) (Config, error) {
 	if err := checkBackendURL(cfg.BackendURL); err != nil {
 		return Config{}, err
 	}
+	// A new pairing on an official Backend offers the change checks, and on production the separate
+	// ITMO.ID sign-in too, unless they are turned off here. Offering grants nothing: the phone asks
+	// for each of them. The dev registry has no itmo:sso, so there it has to be asked for, as does
+	// everything in the delivery pilot.
+	ssoAllowed, sso := false, "0"
 	if cfg.BackendURL == DefaultBackendURL || cfg.BackendURL == DevBackendURL {
-		flag := "IW_WATCH"
-		if cfg.BackendURL == DevBackendURL && get(flag, "") == "" {
-			flag = "IW_DEV_WATCH"
+		flag, def := "IW_WATCH", "1"
+		if cfg.BackendURL == DevBackendURL {
+			if get("IW_DEV_DELIVERY", "0") != "0" {
+				def = "0"
+			}
+			if get("IW_WATCH", "") == "" && get("IW_DEV_WATCH", "") != "" {
+				flag = "IW_DEV_WATCH"
+			}
 		}
-		switch get(flag, "0") {
+		switch get(flag, def) {
 		case "0":
 		case "1":
 			cfg.WatchOrigin = cfg.BackendURL
+			ssoAllowed = flag == "IW_WATCH"
+			if cfg.BackendURL == DefaultBackendURL {
+				sso = "1"
+			}
 		default:
 			return Config{}, fmt.Errorf("%s must be 0 or 1", flag)
 		}
 	}
-	switch get("IW_SSO", "0") {
+	switch get("IW_SSO", sso) {
 	case "0":
 	case "1":
-		if cfg.WatchOrigin == "" || get("IW_WATCH", "0") != "1" {
-			return Config{}, errors.New("IW_SSO requires IW_WATCH=1 on the official Backend")
+		if !ssoAllowed {
+			return Config{}, errors.New("IW_SSO needs the change checks (IW_WATCH) on the official Backend")
 		}
 		cfg.OfferSSO = true
 	default:

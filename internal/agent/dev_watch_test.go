@@ -28,9 +28,9 @@ func (stopView) Link(string, time.Time) error { return stopAtQR }
 func (stopView) Opened()                      { panic("unexpected claim") }
 func (stopView) Paired(int64)                 { panic("unexpected pairing") }
 
-func TestOptionalSSOIsOffByDefaultAndOnlyRequestedForNewPairings(t *testing.T) {
+func TestChecksAndSSOAreOfferedByDefaultOnlyForNewPairings(t *testing.T) {
 	for _, renew := range []bool{false, true} {
-		env := map[string]string{"IW_STATE_DIR": t.TempDir(), "IW_WATCH": "1", "IW_SSO": "1"}
+		env := map[string]string{"IW_STATE_DIR": t.TempDir()}
 		cfg, err := config.Load(func(k string) string { return env[k] })
 		if err != nil {
 			t.Fatal(err)
@@ -82,11 +82,11 @@ func TestWatchPairing(t *testing.T) {
 		want                      [][]backend.GrantRequest
 		showQR                    bool
 	}{
-		{"default unchanged", "", "", "", false, 200, "", [][]backend.GrantRequest{normal}, true},
-		{"production ignores legacy flag", config.DefaultBackendURL, "1", "", false, 200, "", [][]backend.GrantRequest{normal}, true},
+		{"default offers checks", "", "", "", false, 200, "", [][]backend.GrantRequest{withWatch}, true},
+		{"production ignores legacy flag", config.DefaultBackendURL, "0", "", false, 200, "", [][]backend.GrantRequest{withWatch}, true},
 		{"different host", dev + ".invalid", "1", "", false, 200, "", [][]backend.GrantRequest{normal}, true},
 		{"different path", dev + "/proxy", "1", "", false, 200, "", [][]backend.GrantRequest{normal}, true},
-		{"production opt-in", "", "", "1", false, 200, "", [][]backend.GrantRequest{withWatch}, true},
+		{"production explicit", "", "", "1", false, 200, "", [][]backend.GrantRequest{withWatch}, true},
 		{"production trailing slash", config.DefaultBackendURL + "/", "", "1", false, 200, "", [][]backend.GrantRequest{withWatch}, true},
 		{"production disabled", config.DefaultBackendURL, "", "0", false, 200, "", [][]backend.GrantRequest{normal}, true},
 		{"production renewal unchanged", config.DefaultBackendURL, "", "1", true, 200, "", [][]backend.GrantRequest{{refresh}}, true},
@@ -94,8 +94,8 @@ func TestWatchPairing(t *testing.T) {
 		{"production no redirect", config.DefaultBackendURL, "", "1", false, 307, "", [][]backend.GrantRequest{withWatch}, false},
 		{"custom backend", config.DefaultBackendURL + ".invalid", "", "1", false, 200, "", [][]backend.GrantRequest{normal}, true},
 		{"custom path", config.DefaultBackendURL + "/proxy", "", "1", false, 200, "", [][]backend.GrantRequest{normal}, true},
-		{"dev default unchanged", dev, "", "", false, 200, "", [][]backend.GrantRequest{normal}, true},
-		{"dev explicit opt-in", dev, "", "1", false, 200, "", [][]backend.GrantRequest{withWatch}, true},
+		{"dev default offers checks", dev, "", "", false, 200, "", [][]backend.GrantRequest{withWatch}, true},
+		{"dev explicit", dev, "", "1", false, 200, "", [][]backend.GrantRequest{withWatch}, true},
 		{"explicit opt-out overrides dev flag", dev, "1", "0", false, 200, "", [][]backend.GrantRequest{normal}, true},
 		{"dev disabled", dev, "0", "", false, 200, "", [][]backend.GrantRequest{normal}, true},
 		{"dev enabled", dev + "/", "1", "", false, 200, "", [][]backend.GrantRequest{withWatch}, true},
@@ -110,7 +110,7 @@ func TestWatchPairing(t *testing.T) {
 		{"redirect", dev, "1", "", false, 307, "", [][]backend.GrantRequest{withWatch}, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			env := map[string]string{"IW_STATE_DIR": t.TempDir(), "IW_BACKEND_URL": tt.base, "IW_DEV_WATCH": tt.devFlag, "IW_WATCH": tt.flag}
+			env := map[string]string{"IW_STATE_DIR": t.TempDir(), "IW_BACKEND_URL": tt.base, "IW_DEV_WATCH": tt.devFlag, "IW_WATCH": tt.flag, "IW_SSO": "0"}
 			cfg, err := config.Load(func(k string) string { return env[k] })
 			if err != nil {
 				t.Fatal(err)
