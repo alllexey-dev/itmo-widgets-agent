@@ -5,14 +5,14 @@
 The first stable release, alongside ITMO.Widgets 2.4. Connections made by 0.2.x keep working with the access they
 already have.
 
-- Change checks (`IW_WATCH=1` when pairing with app 2.4): about every five minutes the agent looks at the schedule, the
-  record book, the connected sheets and the QR pass, only those allowed on the phone. On a change it asks the phone to
-  check the source; Backend learns the kind of change, never the data. The first reading raises no alert, and between
+- Change checks, offered by every new pairing (`IW_WATCH=0` turns the offer off): about every five minutes the agent
+  looks at the schedule, the record book, the connected sheets and the QR pass, only those allowed on the phone. On a
+  change it asks the phone to check the source; Backend learns the kind of change, never the data. The first reading raises no alert, and between
   midnight and 06:00 Moscow time only the pass is reported.
-- BARS checks (`IW_SSO=1` with `IW_WATCH=1`): need full access to ITMO.ID, which is off on the phone until the user
-  turns it on. The session file is then encrypted with a key bound to the connection token.
-- Pairing uses protocol 2: the phone shows every permission and the ITMO sign-in separately. An app that is too old is
-  told to update. Updating the agent never widens an existing connection.
+- BARS checks: need full access to ITMO.ID, which is offered too and stays off until the user turns it on on the
+  phone (`IW_SSO=0` hides it). The session file is then encrypted with a key bound to the connection token.
+- Pairing uses protocol 2: the phone shows every permission and the ITMO sign-in separately. A new
+  pairing needs app 2.4. Updating the agent never widens an existing connection.
 - Sport: when My ITMO refuses a booking the agent rereads it and reports that very attempt, so Backend can close the
   queue entry. A full lesson or an unclear answer leaves the queue as it is.
 - Own notifications through ntfy and the `friends` feature are gone: the ITMO.Widgets app notifies. `IW_NOTIFY_NTFY_URL`
@@ -23,7 +23,7 @@ already have.
 
 ## Unreleased
 
-- On a new pairing with `IW_WATCH=1 IW_SSO=1`, offer a separate ITMO.ID sign-in and
+- On a new pairing, offer a separate ITMO.ID sign-in and
   a BARS check. Both are off until explicitly selected on the phone. A session with
   SSO is encrypted on disk. A BARS check reads only the owner's selected current
   term, never changes it and signals only the source name.
@@ -32,9 +32,9 @@ already have.
   finishes a new QR while the first command waits for logout or revocation.
 - A failed first pairing no longer leaves a revoked token blocking the next `pair`.
   A QR still open when another connection is installed no longer replaces that connection.
-- `IW_WATCH=1` lets a new pairing on the production or development service offer optional
-  schedule, grade (including sheet) and pass checks. Default pairing, renewals and existing
-  connections are unchanged. `IW_DEV_WATCH` still works only on development.
+- A new pairing on the production or development service offers optional schedule, grade (including
+  sheet) and pass checks; `IW_WATCH=0` leaves them out. Renewals and existing connections are
+  unchanged. `IW_DEV_WATCH` still works only on development.
 - Pairing and QR renewal use protocol 2, with grants on the phone and My ITMO access in `status`.
   Existing sessions need no migration. An older phone may need an app update before scanning a new QR.
 - Test recovery from an encrypted local record after a lost acknowledgement without refreshing twice.

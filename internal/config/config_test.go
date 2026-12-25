@@ -22,6 +22,9 @@ func TestLoad(t *testing.T) {
 				if c.BackendURL != DefaultBackendURL || !c.Features["sport"] || len(c.Features) != 1 {
 					t.Fatalf("unexpected defaults: %+v", c)
 				}
+				if c.WatchOrigin != DefaultBackendURL || !c.OfferSSO {
+					t.Fatalf("a new pairing does not offer the checks: %+v", c)
+				}
 				if c.UI != "auto" || c.LogLevel != slog.LevelInfo {
 					t.Fatalf("ui %q level %v", c.UI, c.LogLevel)
 				}
@@ -101,7 +104,52 @@ func TestLoad(t *testing.T) {
 		{name: "invalid dev flag", env: map[string]string{"IW_BACKEND_URL": DevBackendURL, "IW_DEV_WATCH": "yes"}, wantErr: "IW_DEV_WATCH"},
 		{name: "invalid watch flag", env: map[string]string{"IW_WATCH": "yes"}, wantErr: "IW_WATCH"},
 		{name: "invalid SSO flag", env: map[string]string{"IW_SSO": "yes", "IW_WATCH": "1"}, wantErr: "IW_SSO"},
-		{name: "SSO alone", env: map[string]string{"IW_SSO": "1"}, wantErr: "IW_SSO"},
+		{
+			name: "dev offers the checks without SSO by default",
+			env:  map[string]string{"IW_BACKEND_URL": DevBackendURL},
+			check: func(t *testing.T, c Config) {
+				if c.WatchOrigin != DevBackendURL || c.OfferSSO {
+					t.Fatalf("%+v", c)
+				}
+			},
+		},
+		{
+			name: "dev offers SSO on request",
+			env:  map[string]string{"IW_BACKEND_URL": DevBackendURL, "IW_SSO": "1"},
+			check: func(t *testing.T, c Config) {
+				if c.WatchOrigin != DevBackendURL || !c.OfferSSO {
+					t.Fatalf("%+v", c)
+				}
+			},
+		},
+		{
+			name: "checks without SSO",
+			env:  map[string]string{"IW_SSO": "0"},
+			check: func(t *testing.T, c Config) {
+				if c.WatchOrigin != DefaultBackendURL || c.OfferSSO {
+					t.Fatalf("%+v", c)
+				}
+			},
+		},
+		{
+			name: "turning the checks off turns SSO off too",
+			file: "IW_WATCH=0\n",
+			check: func(t *testing.T, c Config) {
+				if c.WatchOrigin != "" || c.OfferSSO {
+					t.Fatalf("%+v", c)
+				}
+			},
+		},
+		{
+			name: "another backend is offered nothing",
+			env:  map[string]string{"IW_BACKEND_URL": "https://widgets.example"},
+			check: func(t *testing.T, c Config) {
+				if c.WatchOrigin != "" || c.OfferSSO {
+					t.Fatalf("%+v", c)
+				}
+			},
+		},
+		{name: "SSO without the checks", env: map[string]string{"IW_SSO": "1", "IW_WATCH": "0"}, wantErr: "IW_SSO"},
 		{name: "SSO on custom backend", env: map[string]string{
 			"IW_WATCH": "1", "IW_SSO": "1", "IW_BACKEND_URL": DefaultBackendURL + ".example",
 		}, wantErr: "IW_SSO"},
